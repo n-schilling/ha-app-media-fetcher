@@ -372,8 +372,9 @@ async def test_the_page_starts_jobs_and_serves_downloads(client, manager):
     assert f'href="/api/hassio_ingress/abc-123/jobs/{job_id}/file" download' in page
     assert f'data-delete="{job_id}"' in page and ">Remove<" in page and '<form id="fetch"' in page
     assert 'href="/api/hassio_ingress/abc-123/api/v1/openapi.yaml"' in page
-    page = await (await client.get("/", headers={"X-Forwarded-Prefix": "../evil"})).text()
-    assert 'data-base=""' in page
+    for bad in ("../evil", "//evil", "//evil/api/hassio_ingress/abc", "/api/hassio_ingress/", "/api/hassio_ingress/a/b"):
+        page = await (await client.get("/", headers={"X-Forwarded-Prefix": bad})).text()
+        assert 'data-base=""' in page, bad
     # The deprecated header of Home Assistant before 2026.12 is not read
     page = await (await client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/abc-123"})).text()
     assert 'data-base=""' in page

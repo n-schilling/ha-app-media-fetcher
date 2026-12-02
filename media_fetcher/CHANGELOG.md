@@ -2,6 +2,16 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-02
+
+### Security
+
+- The page uses `X-Forwarded-Prefix` only when it is exactly an ingress path (`/api/hassio_ingress/<token>`); the check before also let a value like `//host` through, which would have made the page's links point to another host. Only Home Assistant's ingress proxy reaches the page and sets this header itself, so this was not open to anyone else
+
+### Changed
+
+- The example answer of `GET /health` in the documentation shows current versions
+
 ## [0.7.0] - 2026-12-02
 
 ### Changed
