@@ -367,12 +367,15 @@ async def test_the_page_starts_jobs_and_serves_downloads(client, manager):
     assert resp.status == 201
     job_id = (await resp.json())["id"]
     wait_for(manager, job_id, "done")
-    page = await (await client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/abc-123"})).text()
+    page = await (await client.get("/", headers={"X-Forwarded-Prefix": "/api/hassio_ingress/abc-123"})).text()
     assert 'data-base="/api/hassio_ingress/abc-123"' in page
     assert f'href="/api/hassio_ingress/abc-123/jobs/{job_id}/file" download' in page
     assert f'data-delete="{job_id}"' in page and ">Remove<" in page and '<form id="fetch"' in page
     assert 'href="/api/hassio_ingress/abc-123/api/v1/openapi.yaml"' in page
-    page = await (await client.get("/", headers={"X-Ingress-Path": "../evil"})).text()
+    page = await (await client.get("/", headers={"X-Forwarded-Prefix": "../evil"})).text()
+    assert 'data-base=""' in page
+    # The deprecated header of Home Assistant before 2026.12 is not read
+    page = await (await client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/abc-123"})).text()
     assert 'data-base=""' in page
     resp = await client.get(f"/jobs/{job_id}/file")
     assert resp.status == 200 and resp.headers["Content-Type"] == "audio/mp4"

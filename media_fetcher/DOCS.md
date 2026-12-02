@@ -6,7 +6,7 @@ It is not tied to one site or one use: `info` tells what a link holds, a job fet
 
 ## Requirements
 
-- Home Assistant OS or Supervised, aarch64 or amd64, Home Assistant 2026.11 or later
+- Home Assistant OS or Supervised, aarch64 or amd64, Home Assistant 2026.12 or later
 - Internet access for the sites you fetch from
 - Room on Home Assistant's data partition for the files: up to `max_size_mb` per job while it waits to be picked up; no job runs while less than 1 GiB is free
 

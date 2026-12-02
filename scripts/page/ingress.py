@@ -3,7 +3,7 @@ throwaway app network, in a second container of the built image (it brings
 Python and aiohttp):
 
 - /api/hassio_ingress/<token>/… goes to the app, with the header
-  X-Ingress-Path the Supervisor sends, from the ingress proxy's address;
+  X-Forwarded-Prefix Home Assistant's ingress proxy sends, from its address;
 - / is Home Assistant's frame around the page (same origin, like the real
   one), so the page's frame-ancestors and target="_top" links are tested;
   /?lang=de adds a stand-in for the frontend's <home-assistant> element,
@@ -114,7 +114,7 @@ async def settings(request: web.Request) -> web.Response:
 async def forward(request: web.Request) -> web.Response:
     headers = {name: value for name, value in request.headers.items()
                if name.lower() in ("accept", "accept-language", "content-type", "cookie", "x-requested-with", "range")}
-    headers["X-Ingress-Path"] = PREFIX
+    headers["X-Forwarded-Prefix"] = PREFIX
     url = APP + "/" + request.match_info["tail"] + (f"?{request.query_string}" if request.query_string else "")
     async with request.app["session"].request(request.method, url, headers=headers, data=await request.read(),
                                               allow_redirects=False) as resp:

@@ -43,7 +43,7 @@ OPENAPI = Path(__file__).with_name("openapi.yaml")
 OPENAPI_PATH = f"{API}/openapi.yaml"
 INGRESS_PEER = "172.30.32.2"       # the Supervisor's ingress proxy
 CORE_PEER = "172.30.32.1"          # Home Assistant Core: the host's side of the app network
-INGRESS_HEADER = "X-Ingress-Path"  # the Supervisor's path prefix for the page's links
+INGRESS_HEADER = "X-Forwarded-Prefix"  # the ingress path prefix for the page's links
 PAGE_HEADER = "X-Requested-With"   # on the page's own POST and DELETE
 INGRESS_PATH = re.compile(r"/[A-Za-z0-9_\-/]*")
 FILENAME = re.compile(r"[^\w\-. ]+")
@@ -408,7 +408,7 @@ SCRIPT = """(() => {
     };
     setInterval(update, REFRESH * 1000);
     // The form and the buttons talk to the page's own endpoints, under the
-    // ingress path the Supervisor tells us
+    // ingress path Home Assistant's ingress proxy tells us
     const base = document.body.dataset.base || "";
     // The page's own texts in its language, from the server
     const text = JSON.parse(document.body.dataset.text || "{}");
@@ -680,8 +680,8 @@ def render(ctx: Context, jobs: list[dict], base: str = "", nonce: str = "", now:
 
 
 def ingress_base(request: web.Request) -> str:
-    """The path prefix the page's links need: the Supervisor's ingress path,
-    nothing when the page is opened directly."""
+    """The path prefix the page's links need: the ingress path Home Assistant's
+    ingress proxy sends, nothing when the page is opened directly."""
     base = request.headers.get(INGRESS_HEADER, "")
     return base.rstrip("/") if INGRESS_PATH.fullmatch(base) else ""
 

@@ -7,7 +7,7 @@
 
 A Home Assistant app that fetches audio or video from links [yt-dlp](https://github.com/yt-dlp/yt-dlp) understands and serves the file over a small HTTP API in Home Assistant's app network, for integrations, scripts and automations. It brings [Deno](https://deno.com/) as yt-dlp's JavaScript runtime, which many sites require today and which Home Assistant's own images lack, and ffmpeg for conversions to m4a, mp3, opus, flac, wav, mp4 or mkv. Its page in Home Assistant fetches a link by hand and lists the jobs with a download link for each file.
 
-Requires Home Assistant 2026.11 or later.
+Requires Home Assistant 2026.12 or later.
 
 ## Screenshots
 
