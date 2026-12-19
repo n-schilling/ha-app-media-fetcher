@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Media Fetcher
-  version: 0.7.1
+  version: 0.7.2
   summary: Fetches audio or video from links yt-dlp understands, as a service in Home Assistant's app network
   description: |
     A small HTTP service of the Media Fetcher app for Home Assistant. `info` tells what a link
@@ -338,7 +338,7 @@ components:
         js_runtime:
           type: [string, "null"]
           description: The JavaScript runtime yt-dlp found, or null; without one many sites refuse or fail
-          examples: ["deno 2.9.8"]
+          examples: ["deno 2.9.9"]
         ffmpeg:
           type: [string, "null"]
           description: ffmpeg's version, or null; without it there are no conversions and no merged video

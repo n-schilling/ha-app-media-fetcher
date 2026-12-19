@@ -2,6 +2,13 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-19
+
+### Changed
+
+- yt-dlp 2026.12.6 (was 2026.11.23) with yt-dlp-ejs 0.9.0 (was 0.8.0)
+- Deno 2.9.9 (was 2.9.8)
+
 ## [0.7.1] - 2026-12-02
 
 ### Security
