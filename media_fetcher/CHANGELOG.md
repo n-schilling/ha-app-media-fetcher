@@ -6,6 +6,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 
 ### Changed
 
+- yt-dlp 2026.12.12 (was 2026.12.6)
 - Updated Python packages yt-dlp depends on: certifi 2026.11.20, charset-normalizer 3.5.3, idna 3.22, multidict 7.3.0, urllib3 2.8.1
 
 ## [0.7.2] - 2026-12-19

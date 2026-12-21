@@ -191,3 +191,13 @@ async def client(aiohttp_client, app):
 
 def bearer(token: str = TOKEN) -> dict:
     return {"Authorization": f"Bearer {token}"}
+
+
+def wait_gone(path: Path, timeout: float = 5.0) -> bool:
+    """Polls until path is gone. A job's thread sets its final state (and
+    drops a cancelled job from the table) just before it removes the job's
+    folder, so a test that saw the state waits for the folder."""
+    deadline = time.monotonic() + timeout
+    while path.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not path.exists()

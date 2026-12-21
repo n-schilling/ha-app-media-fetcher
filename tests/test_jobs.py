@@ -1,10 +1,9 @@
 """The job manager: threads, states, files, cancelling, cleanup."""
 
 import threading
-import time
 
 import pytest
-from conftest import Scenario, resolve, wait_for
+from conftest import Scenario, resolve, wait_for, wait_gone
 
 from media_fetcher.fetcher import Fetcher
 from media_fetcher.jobs import JobManager, NotReady, content_type, iso
@@ -27,7 +26,7 @@ def test_too_long_fails_before_the_download(manager, scenario, tmp_path):
     job = manager.create("https://x.test/v", "audio", "m4a", 60)
     failed = wait_for(manager, job.id, "failed")
     assert failed["error"]["code"] == "too_long" and scenario.processed == 0
-    assert not (tmp_path / "jobs" / job.id).exists()
+    assert wait_gone(tmp_path / "jobs" / job.id)
     with pytest.raises(NotReady, match="failed"):
         manager.file(job.id)
 
@@ -40,11 +39,7 @@ def test_a_failed_download_keeps_no_files(tmp_path, clock):
     failed = wait_for(manager, job.id, "failed")
     assert failed["error"] == {"code": "download_failed",
                                "message": "unable to download video data: HTTP Error 403: Forbidden"}
-    # The state turns "failed" just before the job's thread removes its folder
-    deadline = time.monotonic() + 2
-    while (tmp_path / "jobs" / job.id).exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not (tmp_path / "jobs" / job.id).exists()
+    assert wait_gone(tmp_path / "jobs" / job.id)
     manager.shutdown()
 
 
@@ -61,7 +56,7 @@ def test_cancelling_a_running_job(tmp_path, clock):
     assert manager.snapshot(job.id)["state"] == "cancelled"
     gate.set()
     assert wait_for(manager, job.id, None) is None
-    assert not (tmp_path / "jobs" / job.id).exists()
+    assert wait_gone(tmp_path / "jobs" / job.id)
     assert scenario.processed == 1
     manager.shutdown()
 
@@ -153,7 +148,7 @@ def test_deleting_a_job_while_its_thread_finishes_removes_it(tmp_path, clock, mo
     assert manager.snapshot(job.id)["state"] == "cancelled"
     go_on.set()
     assert wait_for(manager, job.id, None) is None
-    assert not (tmp_path / "jobs" / job.id).exists()
+    assert wait_gone(tmp_path / "jobs" / job.id)
     manager.shutdown()
 
 
