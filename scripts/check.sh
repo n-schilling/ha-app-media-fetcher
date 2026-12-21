@@ -79,7 +79,7 @@ else
 fi
 run "Ruff" "$RUFF" check media_fetcher/rootfs/usr/lib/media_fetcher tests scripts
 run "Tests (Python 3.13)" "$PYTEST" -q -p no:cacheprovider \
-    --cov=media_fetcher --cov-report=term-missing:skip-covered --cov-fail-under=90
+    --cov=media_fetcher --cov-report=term-missing:skip-covered --cov-fail-under=95
 if [[ -x .venv-314/bin/pytest ]]; then
     run "Tests (Python 3.14)" .venv-314/bin/pytest -q -p no:cacheprovider
 else
