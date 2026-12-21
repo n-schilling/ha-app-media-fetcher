@@ -30,6 +30,8 @@ jobs:
           path: ./media_fetcher
       - name: Changelog has the version
         run: .github/scripts/changelog-section.sh media_fetcher/CHANGELOG.md "$(yq -r '.version' media_fetcher/config.yaml)" > /dev/null
+      - name: Links of the README and the documents
+        run: python3 .github/scripts/check-links.py
       - name: Shell scripts
         run: >-
           shellcheck --shell=bash --severity=warning

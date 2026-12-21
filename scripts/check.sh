@@ -66,6 +66,7 @@ fi
 
 run "Changelog has the version $version" bash -c \
     '.github/scripts/changelog-section.sh media_fetcher/CHANGELOG.md "$1" > /dev/null' _ "$version"
+run "Links of the README and the documents" python3 .github/scripts/check-links.py
 scripts=(media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/run
     media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/finish
     scripts/check.sh .github/scripts/changelog-section.sh tests/apparmor.sh)
