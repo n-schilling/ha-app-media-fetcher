@@ -62,7 +62,7 @@ uv venv -p 3.14 .venv-314 && uv pip install -p .venv-314 --require-hashes -r med
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs what CI runs: changelog, shellcheck, ruff, the tests with coverage on both Pythons and, with Docker, the image build with its start checks and the Page check (`--no-image` skips them). The app linter and the AppArmor test (`tests/apparmor.sh`, which needs a kernel with AppArmor) run in CI only. The page check is not part of CI: run `scripts/check.sh` before a release that changes the page.
+`scripts/check.sh` runs what CI runs: changelog, shellcheck, the links of the README and the documents, ruff, the tests with coverage on both Pythons (the images among them: PNG without metadata, every screenshot shown) and, with Docker, the image build with its start checks; on top the Page check, which is not part of CI (`--no-image` skips the image and the Page check). The app linter and the AppArmor test (`tests/apparmor.sh`, which needs a kernel with AppArmor) run in CI only. Run `scripts/check.sh` before a release that changes the page.
 
 The packages are pinned with hashes; after changing `media_fetcher/requirements.in`:
 
@@ -73,7 +73,7 @@ cd media_fetcher && uv pip compile requirements.in --generate-hashes --universal
 The Page check (the step "Page" of `scripts/check.sh`) starts the built image with made-up jobs ([`scripts/page/demo.py`](scripts/page/demo.py)) in a throwaway container, puts a stand-in for Home Assistant's ingress proxy in front of it at the proxy's address ([`scripts/page/ingress.py`](scripts/page/ingress.py)) and opens the page in a headless browser: the header as Home Assistant's own pages draw it (the menu button first, shown on a phone; icon left of the name, the name as in `config.yaml`, all within the header, no tabs or bottom bar, stamp, refresh, settings link with `target="_top"` and the slug), Home Assistant's part of the frame (the stand-in plays it: no kiosk mode on a wide screen; on a phone with a notch and a home bar kiosk mode, no bar of Home Assistant above the app, the header from the top and 56 px plus the notch, the version line clear of the home bar, the menu button opening the sidebar, kiosk mode off and on again across the width), the version line, no console errors or content security policy violations, light, dark and phone width, and that refresh moves the stamp, the self-update, removing a job, the gear inside Home Assistant's frame, and that the page follows Home Assistant's language (German, English, French) over the browser's, with one reload. The same script takes the screenshots in `docs/screenshots`:
 
 ```bash
-docker build --build-arg BUILD_VERSION=dev -t media-fetcher:check media_fetcher
+docker build --build-arg BUILD_VERSION="$(sed -n 's/^version: "\(.*\)"$/\1/p' media_fetcher/config.yaml)" -t media-fetcher:check media_fetcher
 uv run --with playwright==1.66.1 python scripts/screenshots.py --image media-fetcher:check
 ```
 

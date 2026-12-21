@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
-# passed here: the changelog check, shellcheck, ruff, the tests with their
+# passed here: the changelog check, shellcheck, the links of the README and
+# the documents, ruff, the tests with their
 # coverage threshold under Python 3.13 (the image's) and 3.14, the image
 # build with its start checks, and the Page check (scripts/screenshots.py:
 # the image with made-up jobs behind a stand-in for the ingress proxy, in a

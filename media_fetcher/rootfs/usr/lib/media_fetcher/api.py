@@ -515,7 +515,7 @@ TEXT = {
         "token_all": "aus den Optionen, für jeden Client", "token_ha_only": "keines: nur Home Assistant",
         "token_nobody": "keines: niemand kommt herein", "trust": "Home Assistant vertrauen", "yes": "ja",
         "no": "nein", "max_jobs": "Gleichzeitige Aufträge", "keep_minutes": "Fertige Aufträge behalten",
-        "max_size": "Größte Datei", "any_site": "Jede Seite erlauben",
+        "max_size": "Größte Datei", "any_site": "Beliebige Seiten erlauben",
         "states": {"queued": "wartet", "probing": "prüft", "downloading": "lädt", "converting": "wandelt um",
                    "done": "fertig", "failed": "fehlgeschlagen", "cancelled": "abgebrochen"},
     },

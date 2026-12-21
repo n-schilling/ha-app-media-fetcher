@@ -1,16 +1,16 @@
 configuration:
   token:
     name: API-Token
-    description: Optional. Home Assistant braucht kein Token, solange „Home Assistant vertrauen“ an ist. Setze eines für andere Clients, etwa andere Apps oder, bei gemapptem Port, Programme im eigenen Netz; leer antwortet die API nur Home Assistant.
+    description: Optional. Home Assistant braucht kein Token, solange „Home Assistant vertrauen“ an ist. Setze eines für andere Clients, etwa andere Apps oder, bei gemapptem Port, Programme im eigenen Netz; leer antwortet die API nur Home Assistant (oder niemandem, wenn „Home Assistant vertrauen“ aus ist).
   trust_home_assistant:
     name: Home Assistant vertrauen
     description: Anfragen von der Adresse von Home Assistant im App-Netz (172.30.32.1) brauchen kein Token. Diese Adresse nutzen auch Apps im Host-Netz. Aus braucht auch Home Assistant das Token wie jeder andere Client.
   max_jobs:
     name: Gleichzeitige Aufträge
-    description: Wie viele Aufträge gleichzeitig laufen; weitere Anfragen bekommen „busy“, bis einer fertig ist.
+    description: Wie viele Aufträge gleichzeitig laufen und wie viele Links gleichzeitig geprüft werden; weitere Anfragen bekommen „busy“, bis einer fertig ist.
   keep_minutes:
     name: Fertige Aufträge behalten
-    description: Minuten, die ein fertiger Auftrag und seine Datei abrufbar bleiben, bevor sie gelöscht werden.
+    description: Minuten, die ein fertiger Auftrag und seine Datei abrufbar bleiben, bevor sie gelöscht werden. Beim Start der App wird alles gelöscht.
   max_size_mb:
     name: Größte Datei
     description: Megabyte, die eine geholte Datei haben darf; eine größere scheitert mit „too_large“. Aufträge stoppen außerdem, solange auf der Datenpartition von Home Assistant weniger als 1 GiB frei ist.

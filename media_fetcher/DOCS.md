@@ -6,9 +6,16 @@ It is not tied to one site or one use: `info` tells what a link holds, a job fet
 
 ## Requirements
 
-- Home Assistant OS or Supervised, aarch64 or amd64, Home Assistant 2026.12 or later
+- Home Assistant OS (apps need the Supervisor), aarch64 or amd64, Home Assistant 2026.12 or later
 - Internet access for the sites you fetch from
 - Room on Home Assistant's data partition for the files: up to `max_size_mb` per job while it waits to be picked up; no job runs while less than 1 GiB is free
+
+### What the app may do
+
+- **Ingress:** the page opens in Home Assistant, for administrators only (see [Web page](#web-page)).
+- **Port 8099, not mapped by default:** the API for clients outside Home Assistant's app network, only if you map it (see [Who gets in](#who-gets-in)).
+- **Nothing more:** no access to the Supervisor's or Home Assistant's API, no host network, no devices, no privileges. The service runs as a user of its own under an AppArmor profile (see [What the app refuses to fetch](#what-the-app-refuses-to-fetch)).
+- **Backups** hold the options, not the jobs' files (`backup_exclude: jobs/**`).
 
 ## Options
 
@@ -18,9 +25,9 @@ Under **Settings → Apps → Media Fetcher → Configuration**.
 |---|---|---|
 | `token` | | API token. Empty: there is none, and the API answers Home Assistant alone (or nobody, with `trust_home_assistant` off). Set: other apps and, with the port mapped, programs in your network send it |
 | `trust_home_assistant` | `true` | Requests from Home Assistant Core's address in the app network need no token. Off: Core sends the token like every other client |
-| `max_jobs` | `2` | Jobs that run at the same time, and links `info` looks at at the same time; further requests get `429 busy` until one finishes |
-| `keep_minutes` | `60` | Minutes a finished job and its file stay available; then they are deleted. Everything is deleted when the app starts |
-| `max_size_mb` | `2000` | Megabytes (millions of bytes) a fetched file may have. A larger one fails with `too_large`: before the download when the site tells the size, during it when it grows past the limit, after a conversion that would make it larger |
+| `max_jobs` | `2` | From 1 to 8. Jobs that run at the same time, and links `info` looks at at the same time; further requests get `429 busy` until one finishes |
+| `keep_minutes` | `60` | From 1 to 1440. Minutes a finished job and its file stay available; then they are deleted. Everything is deleted when the app starts |
+| `max_size_mb` | `2000` | From 1 to 100000. Megabytes (millions of bytes) a fetched file may have. A larger one fails with `too_large`: before the download when the site tells the size, during it when it grows past the limit, after a conversion that would make it larger |
 | `allow_any_site` | `false` | Also use yt-dlp's *generic* extractor, which tries to fetch media from any public site. Off, only sites yt-dlp has an extractor for are fetched |
 | `log_level` | `info` | How much the app writes to its log: `debug` (with every message of yt-dlp, warnings included), `info`, `warning` or `error` |
 
@@ -31,7 +38,7 @@ Under **Settings → Apps → Media Fetcher → Configuration**.
 - **Fetch:** paste a link, pick a format (audio m4a, mp3, opus, flac, wav or the source's own format; video mp4, mkv or the source's own container) and press *Fetch*. The job appears in the list below; when it is done, its row has a **Download** link that saves the file under the media's title.
 - **Jobs:** every job with its state, progress or result, and a *Cancel* or *Remove* button. The list refreshes every 10 seconds; jobs started through the API are there too. On a phone each job is one block.
 - **Header:** the app's icon and name, the time the page's data were read (*As of …* / *Stand …*, the app's time; hidden on a phone), a button that reloads the page, and the gear that opens the app's options in Home Assistant, like the pages of the author's other apps. The page sits in Home Assistant like its own pages: on a phone the menu button at the left opens Home Assistant's sidebar, Home Assistant's own bar above the app goes away, and the page keeps clear of the notch and the home bar.
-- **Service and Options in use:** the versions of yt-dlp, the JavaScript runtime and ffmpeg, a link to download the API definition (`openapi.yaml`), and the options in use.
+- **Service and Options in use:** the versions of yt-dlp, the JavaScript runtime and ffmpeg, a link to download the API definition (`openapi.yaml`), and the options in use but `log_level`; of the token only who needs one.
 - The app's name and version stand at the bottom of the page.
 
 The page speaks the language of your Home Assistant interface (your profile's language): German, else English. It keeps that language in a cookie for this page only; after you change the language in your profile, the page follows the next time you open it, reloading once. Error messages of the API, such as why a job failed, stay in English.
@@ -57,7 +64,7 @@ Whoever gets in can make the app fetch from the internet and read the files of e
 - **No root.** The service runs as a user of its own; only the start, which hands it the data folder, runs as root. An AppArmor profile allows only the capabilities, networks, programs and paths the app uses.
 - **ffmpeg, ffprobe and Deno have no network.** They run under an AppArmor profile without network access, ffmpeg reads local files only, and a download that starts as text (a playlist or manifest in place of media) fails as `convert_failed` before ffmpeg sees it.
 - **`allow_any_site` widens the reach.** yt-dlp's generic extractor tries any public site it is given and follows what it finds there. Leave it off unless you need sites without an extractor, and then give the token only to clients you trust.
-- Jobs run with yt-dlp's cache off, without cookies or a login, only with the extractors of yt-dlp's default set (minus the generic one). What needs an account stays out of reach. Whether you may copy what you fetch is your business: the terms of the site and the rights of the owner apply.
+- Jobs run with yt-dlp's cache off, without cookies or a login, only with the extractors of yt-dlp's default set (minus the generic one while `allow_any_site` is off). What needs an account stays out of reach. Whether you may copy what you fetch is your business: the terms of the site and the rights of the owner apply.
 
 ### Errors
 
@@ -65,7 +72,7 @@ Whoever gets in can make the app fetch from the internet and read the files of e
 {"error": {"code": "not_available", "message": "Video unavailable. This video is not available"}}
 ```
 
-yt-dlp's message is shortened to its first line, at most 200 characters, without the `ERROR: [site] id:` prefix. Every endpoint but `health` and `openapi.yaml` answers `401 unauthorized` to a request that neither comes from a trusted Home Assistant Core nor carries the token.
+yt-dlp's message is shortened to its first line, at most 200 characters, without the `ERROR: [site] id:` prefix. A body that is no JSON object answers `400 invalid_json`, one larger than 64 KiB `413 too_large`. Every endpoint but `health` and `openapi.yaml` answers `401 unauthorized` to a request that neither comes from a trusted Home Assistant Core nor carries the token.
 
 ### `GET /health`
 
@@ -88,10 +95,10 @@ What a link holds, without downloading. Body: `{"url": "https://…"}`.
 
 | Status | `code` | Meaning |
 |---|---|---|
-| 400 | `invalid_url` | Not an http or https address |
-| 422 | `unsupported_url` | No extractor for this address, a playlist, a host at a non-public address, or a stream only another program could fetch |
+| 400 | `invalid_url` | Not an http or https address (at most 2048 characters), or its address part is no plain `host[:port]` |
+| 422 | `unsupported_url` | No extractor for this address, a playlist, a host that does not resolve or is at a non-public address, or a stream only another program could fetch |
 | 422 | `not_available` | The site refuses it: unavailable, private, removed, members only, sign-in required, not in your country |
-| 422 | `live` | A live event that has not started, or a premiere |
+| 422 | `live` | A live event that has not started, or a premiere; a job also fails with it for a live stream (`info` reports one with `is_live: true`) |
 | 422 | `extract_failed` | Anything else yt-dlp reports |
 | 429 | `busy` | As many links as `max_jobs` are being looked at already |
 
@@ -183,7 +190,7 @@ A finished job disappears `keep_minutes` after `finished`, its file with it; `GE
 
 ### `GET /jobs/{id}/file`
 
-The file, with `Content-Type` by its format (`audio/mp4` for m4a, `audio/mpeg`, `audio/ogg` for opus, `audio/flac`, `audio/wav`, `video/mp4`, `video/x-matroska`; anything else `application/octet-stream`), `Content-Length` and `Content-Disposition: attachment; filename="<id>.<ext>"`. Ranges are supported. `409 not_ready` while the job is not done, `404` for an unknown job.
+The file, with `Content-Type` by its format (`audio/mp4` for m4a, `audio/mpeg`, `audio/ogg` for opus and ogg, `audio/flac`, `audio/wav`, `video/mp4`, `video/x-matroska`; with `best` also `audio/aac`, `video/webm`, `video/quicktime` for mov; anything else `application/octet-stream`), `Content-Length` and `Content-Disposition: attachment; filename="<id>.<ext>"`. Ranges are supported. `409 not_ready` while the job is not done, `404` for an unknown job.
 
 ### `DELETE /jobs/{id}`
 
@@ -279,4 +286,4 @@ Uninstall it under **Settings → Apps → Media Fetcher → Uninstall**. Its fi
 
 ## Support
 
-Questions, bugs and ideas: open an issue at https://github.com/n-schilling/ha-app-media-fetcher/issues. Please add the app version, the app log with `log_level` set to `debug` (it then holds yt-dlp's messages) and the kind of link, not the link itself if it is private.
+Questions, bugs and ideas: open an issue at https://github.com/n-schilling/ha-app-media-fetcher/issues. Please add the app version, the app log with `log_level` set to `debug` (it then holds yt-dlp's messages) and the kind of link, not the link itself if it is private. Security problems: see [SECURITY.md](https://github.com/n-schilling/ha-app-media-fetcher/blob/main/SECURITY.md).

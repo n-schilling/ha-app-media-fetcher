@@ -8,6 +8,9 @@ All notable changes to this app are documented here. The format follows [Keep a 
 
 - yt-dlp 2026.12.12 (was 2026.12.6)
 - Updated Python packages yt-dlp depends on: certifi 2026.11.20, charset-normalizer 3.5.3, idna 3.22, multidict 7.3.0, urllib3 2.8.1
+- The page names the option "Allow any site" in German as the settings do: „Beliebige Seiten erlauben“
+- The option descriptions say that "Concurrent jobs" also limits the links looked at at the same time, that everything is deleted when the app starts, and that without a token and with "Trust Home Assistant" off nobody gets in
+- The API definition (`openapi.yaml`) lists every content type a file is served with (`audio/aac` and `video/quicktime` as well) and the `413` answer to a body larger than 64 KiB
 
 ## [0.7.2] - 2026-12-19
 

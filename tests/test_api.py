@@ -344,6 +344,10 @@ async def test_openapi_definition_matches_the_app(client, app):
     from media_fetcher.jobs import ACTIVE
     states = set(spec["components"]["schemas"]["Job"]["properties"]["state"]["enum"])
     assert states == ACTIVE | {"done", "failed", "cancelled"}
+    # Every content type a file can be served with, and no other
+    from media_fetcher.jobs import CONTENT_TYPES
+    served = spec["paths"]["/jobs/{id}/file"]["get"]["responses"]["200"]["content"]
+    assert set(served) == set(CONTENT_TYPES.values()) | {"application/octet-stream"}
     # The page offers the definition for download, without the token
     page = await (await client.get("/")).text()
     assert 'href="/api/v1/openapi.yaml" download=' in page
@@ -565,3 +569,19 @@ async def test_the_version_comes_from_the_build(manager, aiohttp_client):
     page = await (await aiohttp_client(create_app(manager, TOKEN, {}, "9.8.7", page_peers=frozenset({"127.0.0.1"}))
                   )).get("/")
     assert '<footer class="version">Media Fetcher 9.8.7</footer>' in await page.text()
+
+
+def test_the_page_names_the_options_as_their_settings_do():
+    """The page's "Options in use" use the names Home Assistant shows for
+    the options, in both languages."""
+    import yaml
+
+    from media_fetcher.api import TEXT
+
+    root = Path(__file__).resolve().parents[1] / "media_fetcher/translations"
+    labels = {"trust": "trust_home_assistant", "max_jobs": "max_jobs", "keep_minutes": "keep_minutes",
+              "max_size": "max_size_mb", "any_site": "allow_any_site", "api_token": "token"}
+    for lang in ("en", "de"):
+        names = yaml.safe_load((root / f"{lang}.yaml").read_text())["configuration"]
+        assert {key: TEXT[lang][key] for key in labels} == {key: names[option]["name"]
+                                                           for key, option in labels.items()}, lang

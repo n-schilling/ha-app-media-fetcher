@@ -93,6 +93,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
         "422":
           description: "yt-dlp cannot use the link: `unsupported_url`, `not_available`, `live` or `extract_failed`"
           content:
@@ -149,6 +151,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
         "422":
           description: The link's host is at a non-public address or does not resolve (`unsupported_url`)
           content:
@@ -235,6 +239,10 @@ paths:
               schema:
                 type: string
                 format: binary
+            audio/aac:
+              schema:
+                type: string
+                format: binary
             audio/wav:
               schema:
                 type: string
@@ -248,6 +256,10 @@ paths:
                 type: string
                 format: binary
             video/webm:
+              schema:
+                type: string
+                format: binary
+            video/quicktime:
               schema:
                 type: string
                 format: binary
@@ -282,7 +294,13 @@ components:
       description: The job's id
   responses:
     BadRequest:
-      description: "The request is wrong: `invalid_json`, `invalid_url` (not an http or https address, or not a plain host) or `invalid_request` (a wrong field, named in the message)"
+      description: "The request is wrong: `invalid_json`, `invalid_url` (not an http or https address of at most 2048 characters, or not a plain host) or `invalid_request` (a wrong field, named in the message)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BodyTooLarge:
+      description: The request body is larger than 64 KiB (`too_large`)
       content:
         application/json:
           schema:

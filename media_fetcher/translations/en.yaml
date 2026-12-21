@@ -1,16 +1,16 @@
 configuration:
   token:
     name: API token
-    description: Optional. Home Assistant needs no token while "Trust Home Assistant" is on. Set one for other clients, such as other apps or, with the port mapped, programs in your network; empty, the API answers Home Assistant alone.
+    description: Optional. Home Assistant needs no token while "Trust Home Assistant" is on. Set one for other clients, such as other apps or, with the port mapped, programs in your network; empty, the API answers Home Assistant alone (or nobody, with "Trust Home Assistant" off).
   trust_home_assistant:
     name: Trust Home Assistant
     description: Requests from Home Assistant's address in the app network (172.30.32.1) need no token. That address is also used by apps in the host network. Off, Home Assistant needs the token like every other client.
   max_jobs:
     name: Concurrent jobs
-    description: How many fetch jobs run at the same time; further requests get "busy" until one finishes.
+    description: How many fetch jobs run at the same time, and how many links are looked at at the same time; further requests get "busy" until one finishes.
   keep_minutes:
     name: Keep finished jobs
-    description: Minutes a finished job and its file stay available before they are deleted.
+    description: Minutes a finished job and its file stay available before they are deleted. Everything is deleted when the app starts.
   max_size_mb:
     name: Largest file
     description: Megabytes a fetched file may have; a larger one fails with "too_large". Jobs also stop while less than 1 GiB is free on Home Assistant's data partition.
