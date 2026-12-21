@@ -4,7 +4,7 @@ headless browser the way Home Assistant's ingress does, checks it and takes
 the pictures.
 
     docker build --build-arg BUILD_VERSION=0.4.1 -t media-fetcher:check media_fetcher
-    uv run --with playwright==1.65.0 python scripts/screenshots.py --image media-fetcher:check
+    uv run --with playwright==1.66.1 python scripts/screenshots.py --image media-fetcher:check
 
 Two containers of the image in a throwaway Docker network with Home
 Assistant's app network addresses: the app (scripts/page/demo.py, the
@@ -35,7 +35,7 @@ German, English and French around the frame) over the browser's, reloading
 once.
 
 The browser is the installed Google Chrome, else Playwright's Chromium
-(`uv run --with playwright==1.65.0 playwright install chromium` once).
+(`uv run --with playwright==1.66.1 playwright install chromium` once).
 Exits 1 when a check fails; the pictures are written either way.
 """
 

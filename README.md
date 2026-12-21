@@ -74,7 +74,7 @@ The Page check (the step "Page" of `scripts/check.sh`) starts the built image wi
 
 ```bash
 docker build --build-arg BUILD_VERSION=dev -t media-fetcher:check media_fetcher
-uv run --with playwright==1.65.0 python scripts/screenshots.py --image media-fetcher:check
+uv run --with playwright==1.66.1 python scripts/screenshots.py --image media-fetcher:check
 ```
 
 A local image for a real run, with a fixed token:

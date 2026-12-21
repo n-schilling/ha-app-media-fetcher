@@ -72,7 +72,7 @@ scripts=(media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/run
 if command -v shellcheck > /dev/null; then
     run "Shell scripts" shellcheck --shell=bash --severity=warning "${scripts[@]}"
 elif $docker; then
-    run "Shell scripts" docker run --rm -v "$PWD":/mnt:ro -w /mnt koalaman/shellcheck:v0.11.0 \
+    run "Shell scripts" docker run --rm -v "$PWD":/mnt:ro -w /mnt koalaman/shellcheck:v0.12.0 \
         --shell=bash --severity=warning "${scripts[@]}"
 else
     skipped+=("Shell scripts (neither shellcheck nor Docker)")
@@ -101,7 +101,7 @@ else
         grep -q "/data/options.json not readable" <<< "$out"'
     if command -v uv > /dev/null; then
         shots=$(mktemp -d)
-        run "Page" uv run -q --with playwright==1.65.0 python scripts/screenshots.py \
+        run "Page" uv run -q --with playwright==1.66.1 python scripts/screenshots.py \
             --image media-fetcher:check --out "$shots"
         rm -rf "$shots"
     else
