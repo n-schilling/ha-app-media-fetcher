@@ -1,8 +1,8 @@
 name: Media Fetcher
-version: "0.7.4"
+version: "1.0.0"
 slug: media_fetcher
 image: ghcr.io/n-schilling/{arch}-media-fetcher
-description: Fetches audio or video from links that yt-dlp understands, with a JavaScript runtime and ffmpeg, as a small HTTP service for integrations and automations
+description: Fetches audio or video from links that yt-dlp understands and converts files of your own, as a small HTTP service for integrations and automations
 url: https://github.com/n-schilling/ha-app-media-fetcher
 homeassistant: 2026.12.0
 arch:
@@ -11,25 +11,27 @@ arch:
 startup: services
 init: false
 ingress: true
+# Uploads of the page reach the app as they arrive, without the Supervisor's 16 MB limit
+ingress_stream: true
 panel_icon: mdi:download-box
 panel_title: Media Fetcher
 ports:
-  8099/tcp: null
+  8100/tcp: null
 ports_description:
-  8099/tcp: The API on the host, for clients outside Home Assistant's app network (optional)
+  8100/tcp: The API for your network; answers only while "Who may use the API" is token or local (optional)
 backup_exclude:
   - jobs/**
 options:
+  access: home_assistant
   token: ""
-  trust_home_assistant: true
   max_jobs: 2
   keep_minutes: 60
   max_size_mb: 2000
   allow_any_site: false
   log_level: info
 schema:
+  access: list(home_assistant|token|local)
   token: password?
-  trust_home_assistant: bool
   max_jobs: int(1,8)
   keep_minutes: int(1,1440)
   max_size_mb: int(1,100000)

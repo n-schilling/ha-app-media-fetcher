@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import io
 from pathlib import Path
 import re
 import shutil
@@ -51,6 +52,7 @@ import sys
 import time
 import urllib.request
 import uuid
+import wave
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Frame, Page, sync_playwright
@@ -519,6 +521,31 @@ def interact(check: Checks, browser, base: str) -> None:
         page.locator("table.list tr:has(td)").count() == 3,
         "Remove takes the failed job off the list",
     )
+    # A second of silence, as a wav file: uploaded, converted, offered under its name
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(16000))
+    page.set_input_files(
+        "#convert input[type=file]",
+        {"name": "My lullaby.wav", "mimeType": "audio/wav", "buffer": sound.getvalue()},
+    )
+    pick = page.text_content("#convert .pick")
+    check(pick == "My lullaby.wav", f"the field shows the chosen file ({pick})")
+    page.select_option("#convert select", "audio/mp3")
+    page.click("#convert button")
+    row = page.locator("table.list tr", has_text="My lullaby").filter(has_text="uploaded file")
+    link = row.locator("a.download")
+    link.wait_for(timeout=15_000)
+    resp = page.request.get(base + (link.get_attribute("href") or ""))
+    check(
+        resp.status == 200
+        and resp.headers.get("content-type") == "audio/mpeg"
+        and 'filename="My lullaby.mp3"' in resp.headers.get("content-disposition", ""),
+        f"an uploaded file is converted and offered ({resp.headers.get('content-disposition')})",
+    )
+    pick = page.text_content("#convert .pick")
+    check(pick == "Choose a file …", f"afterwards the field is empty again ({pick})")
     check(not errors, f"while clicking: no console or script errors {errors}")
     csp_hits = page.evaluate("() => window.__csp")
     check(not csp_hits, f"while clicking: no content security policy violations {csp_hits}")

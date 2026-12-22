@@ -22,7 +22,7 @@ def test_defaults_without_a_token(tmp_path):
         "INFO",
     )
     assert cfg.max_size_mb == 2000
-    assert cfg.token == "" and cfg.trust_home_assistant is True
+    assert cfg.token == "" and cfg.access == "home_assistant"
     assert load(write(tmp_path, token="  ")).token == ""
 
 
@@ -46,14 +46,17 @@ def test_a_set_token_is_kept(tmp_path):
     )
 
 
-def test_home_assistant_can_lose_its_trust(tmp_path):
-    assert load(write(tmp_path, trust_home_assistant=False)).trust_home_assistant is False
-    assert load(write(tmp_path, trust_home_assistant=True)).trust_home_assistant is True
+@pytest.mark.parametrize("access", ["home_assistant", "token", "local"])
+def test_the_access_levels(tmp_path, access):
+    assert load(write(tmp_path, access=access)).access == access
 
 
 @pytest.mark.parametrize(
     "bad",
     [
+        {"access": "everybody"},
+        {"access": ["token"]},
+        {"access": None},
         {"max_jobs": 0},
         {"max_jobs": "2"},
         {"max_jobs": True},
@@ -92,7 +95,7 @@ def test_the_config_defaults_match_the_code(tmp_path):
         == set(config["schema"])
         == {
             "token",
-            "trust_home_assistant",
+            "access",
             "max_jobs",
             "keep_minutes",
             "max_size_mb",

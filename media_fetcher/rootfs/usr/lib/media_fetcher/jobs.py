@@ -1,7 +1,9 @@
 """Jobs: one directory and one thread each, a registry with a lock.
 
-A job is created in state queued and runs in the manager's thread pool:
-probing, downloading, converting, then done, failed or cancelled. Its files
+A job fetches a link or converts a file a client uploads. It is created in
+state queued (uploading while its file arrives) and runs in the manager's thread
+pool: probing, downloading (a link only), converting, then done, failed or
+cancelled. Its files
 live in <root>/<id>/; the files of done jobs stay for keep seconds, the files
 of failed and cancelled jobs go at once. Nothing survives a restart: start()
 clears the root.
@@ -20,12 +22,13 @@ import threading
 import time
 from typing import TypedDict
 
+from .convert import convert
 from .fetcher import Fetcher, FetchError, clean_message
 from .ytdlp import DownloadCancelled, Info
 
 LOGGER = logging.getLogger("media_fetcher.jobs")
 
-ACTIVE = frozenset({"queued", "probing", "downloading", "converting"})
+ACTIVE = frozenset({"uploading", "queued", "probing", "downloading", "converting"})
 CONTENT_TYPES = {
     "m4a": "audio/mp4",
     "mp3": "audio/mpeg",
@@ -65,7 +68,8 @@ class JobView(TypedDict):
 
     id: str
     state: str
-    url: str
+    source: str
+    url: str | None
     kind: str
     format: str
     title: str | None
@@ -92,7 +96,7 @@ class Job:
     def __init__(
         self,
         job_id: str,
-        url: str,
+        url: str | None,
         kind: str,
         fmt: str,
         max_duration: int | None,
@@ -101,7 +105,7 @@ class Job:
         lock: threading.Lock,
     ) -> None:
         self.id = job_id
-        self.url = url
+        self.url = url  # None: converts an uploaded file
         self.kind = kind
         self.format = fmt
         self.max_duration = max_duration
@@ -146,6 +150,7 @@ class Job:
         return {
             "id": self.id,
             "state": self.state,
+            "source": "file" if self.url is None else "link",
             "url": self.url,
             "kind": self.kind,
             "format": self.format,
@@ -195,7 +200,41 @@ class JobManager:
             LOGGER.info("Removed %d leftover job directories", old)
 
     def create(self, url: str, kind: str, fmt: str, max_duration: int | None) -> Job | None:
-        """A new job, or None while max_jobs are busy."""
+        """A new job for a link, or None while max_jobs are busy."""
+        job = self._add(url, kind, fmt, max_duration)
+        if job is not None:
+            LOGGER.debug("Job %s: %s", job.id, url)
+            self.submit(job)
+        return job
+
+    def receive(
+        self, kind: str, fmt: str, title: str | None, max_duration: int | None
+    ) -> Job | None:
+        """A new job for a file that is about to arrive in the job's folder,
+        or None while max_jobs are busy. Then either submit or abandon it."""
+        return self._add(None, kind, fmt, max_duration, title)
+
+    def submit(self, job: Job) -> None:
+        """Hands the job to a thread."""
+        job.set_state("queued")
+        self._pool.submit(self._run, job)
+
+    def abandon(self, job: Job) -> None:
+        """Forgets a job whose file did not arrive."""
+        with self._lock:
+            self._jobs.pop(job.id, None)
+            job.settled = True
+        _remove(job.directory)
+        LOGGER.info("Job %s: the upload ended early", job.id)
+
+    def _add(
+        self,
+        url: str | None,
+        kind: str,
+        fmt: str,
+        max_duration: int | None,
+        title: str | None = None,
+    ) -> Job | None:
         with self._lock:
             if sum(1 for job in self._jobs.values() if not job.settled) >= self.max_jobs:
                 return None
@@ -203,10 +242,13 @@ class JobManager:
             job = Job(
                 job_id, url, kind, fmt, max_duration, self.root / job_id, self._clock(), self._lock
             )
+            job.title = title
+            if url is None:
+                job.state = "uploading"
             self._jobs[job_id] = job
-        LOGGER.info("Job %s: %s as %s", job_id, kind, fmt)
-        LOGGER.debug("Job %s: %s", job_id, url)
-        self._pool.submit(self._run, job)
+        LOGGER.info(
+            "Job %s: %s %s as %s", job_id, "a file," if url is None else "a link,", kind, fmt
+        )
         return job
 
     def snapshot(self, job_id: str) -> JobView | None:
@@ -276,7 +318,8 @@ class JobManager:
         return len(gone)
 
     def shutdown(self) -> None:
-        """Cancels every job; running threads stop at yt-dlp's next step."""
+        """Cancels every job; running threads stop at yt-dlp's next step, a
+        file's conversion at once."""
         with self._lock:
             for job in self._jobs.values():
                 job.cancel.set()
@@ -297,9 +340,22 @@ class JobManager:
             if job.is_cancelled():
                 raise DownloadCancelled("cancelled")
             job.set_state("probing")
-            path = self.fetcher.download(
-                job.url, job.kind, job.format, job.max_duration, job.directory, job.id, job
-            )
+            if job.url is None:
+                path = convert(
+                    job.directory,
+                    job.id,
+                    job.kind,
+                    job.format,
+                    job.title,
+                    job.max_duration,
+                    job,
+                    max_size=self.fetcher.max_size,
+                    space_left=self.fetcher.space_left,
+                )
+            else:
+                path = self.fetcher.download(
+                    job.url, job.kind, job.format, job.max_duration, job.directory, job.id, job
+                )
             size = path.stat().st_size
             with self._lock:
                 if job.state == "cancelled":
@@ -329,7 +385,7 @@ class JobManager:
             with self._lock:
                 job.state, job.finished = "failed", self._clock()
                 job.error = {
-                    "code": "download_failed",
+                    "code": "convert_failed" if job.url is None else "download_failed",
                     "message": clean_message(str(err) or type(err).__name__),
                 }
         finally:

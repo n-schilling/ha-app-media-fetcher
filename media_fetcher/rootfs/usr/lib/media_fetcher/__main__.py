@@ -16,7 +16,8 @@ from typing import NoReturn
 from aiohttp import web
 
 from . import config as cfg_module
-from .api import CORE_PEER, PORT, create_app
+from .api import OUTER_PORT, PORT, create_app, create_outer_app
+from .config import ACCESS_HOME_ASSISTANT, ACCESS_LOCAL, ACCESS_TOKEN
 from .fetcher import MB, Fetcher, Versions, versions
 from .jobs import JobManager
 
@@ -43,38 +44,39 @@ async def expire_loop(manager: JobManager) -> None:
             LOGGER.exception("Expiring jobs failed")
 
 
-def trusted_peers(cfg: cfg_module.Config) -> frozenset[str]:
-    """The addresses that need no token: Home Assistant Core's, unless the
-    option trust_home_assistant is off."""
-    return frozenset({CORE_PEER}) if cfg.trust_home_assistant else frozenset()
-
-
 def access_line(cfg: cfg_module.Config) -> str:
     """Who gets into the API, for the log at the start."""
-    if cfg.trust_home_assistant:
-        return (
-            "Home Assistant needs no token, other clients take the token from the options"
-            if cfg.token
-            else "Home Assistant needs no token, other clients are not let in (no token set)"
+    if cfg.access == ACCESS_HOME_ASSISTANT:
+        return "Home Assistant only"
+    others = "other clients with the token" if cfg.token else "no other clients (no token set)"
+    if cfg.access == ACCESS_LOCAL:
+        return f"Home Assistant and the home network without a token, {others}"
+    return f"Home Assistant without a token, {others}"
+
+
+def outer_door(cfg: cfg_module.Config) -> bool:
+    """Whether the port for the host's network opens; says why when the
+    options contradict each other."""
+    if cfg.access == ACCESS_HOME_ASSISTANT and cfg.token:
+        LOGGER.warning(
+            "A token is set, but access is home_assistant: nobody can use the token. "
+            "Set access to token to let other clients in"
         )
-    return (
-        "every client, Home Assistant included, takes the token from the options"
-        if cfg.token
-        else "nobody is let in: Home Assistant is not trusted and no token is set"
-    )
+    if cfg.access == ACCESS_TOKEN and not cfg.token:
+        LOGGER.warning("access is token, but no token is set: only Home Assistant gets in")
+    return cfg.outer_open
 
 
 async def serve(cfg: cfg_module.Config, manager: JobManager, found: Versions, version: str) -> None:
     host = hostname()
     app = create_app(
         manager,
-        cfg.token,
+        cfg.api_token,
         found,
         version,
         slug=host.replace("-", "_"),
-        core_peers=trusted_peers(cfg),
         settings={
-            "trust_home_assistant": cfg.trust_home_assistant,
+            "access": cfg.access,
             "max_jobs": cfg.max_jobs,
             "keep_minutes": cfg.keep_minutes,
             "max_size_mb": cfg.max_size_mb,
@@ -82,10 +84,16 @@ async def serve(cfg: cfg_module.Config, manager: JobManager, found: Versions, ve
             "token_set": bool(cfg.token),
         },
     )
-    runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", PORT).start()
-    LOGGER.info("API on port %d: %s", PORT, access_line(cfg))
+    doors = {PORT: app}
+    if outer_door(cfg):
+        doors[OUTER_PORT] = create_outer_app(app, cfg.api_token, home=cfg.access == ACCESS_LOCAL)
+    runners = []
+    for port, door in doors.items():
+        runner = web.AppRunner(door, access_log=None)
+        runners.append(runner)
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", port).start()
+    LOGGER.info("API on port %s: %s", " and ".join(map(str, doors)), access_line(cfg))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -97,7 +105,7 @@ async def serve(cfg: cfg_module.Config, manager: JobManager, found: Versions, ve
     finally:
         expirer.cancel()
         manager.shutdown()
-        await runner.cleanup()
+        await asyncio.gather(*(runner.cleanup() for runner in runners))
 
 
 def main() -> None:

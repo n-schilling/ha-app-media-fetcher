@@ -113,6 +113,17 @@ class FetchError(Exception):
         self.message = message
 
 
+def check_duration(duration: object, limit: int | None, unknown: str) -> None:
+    """Refuses what is longer than limit seconds, or does not tell; unknown
+    says so in the message."""
+    if not limit:
+        return
+    if not isinstance(duration, (int, float)):
+        raise FetchError("too_long", f"{unknown}, the limit is {limit} s")
+    if duration > limit:
+        raise FetchError("too_long", f"{int(duration)} s long, the limit is {limit} s")
+
+
 class Report(Protocol):
     """What a running job hears from the fetcher."""
 
@@ -411,10 +422,10 @@ class Fetcher:
         self._free_space = free_space or _free_space
         install_guard()
 
-    def space_left(self, directory: Path) -> bool:
+    def space_left(self, directory: Path, needed: int = 0) -> bool:
         """Whether a job may start: the data partition has more than RESERVE
-        free."""
-        return self._free_space(directory) > RESERVE
+        free, on top of the bytes needed."""
+        return self._free_space(directory) > RESERVE + needed
 
     def check(self, url: str) -> None:
         """Refuses a link to a non-public address before yt-dlp sees it."""
@@ -530,17 +541,7 @@ class Fetcher:
             info = self._extract(ydl, url)
             if info.get("is_live"):
                 raise FetchError("live", "live streams cannot be fetched")
-            duration = info.get("duration")
-            if max_duration:
-                if not isinstance(duration, (int, float)):
-                    raise FetchError(
-                        "too_long",
-                        f"the site does not tell the length, the limit is {max_duration} s",
-                    )
-                if duration > max_duration:
-                    raise FetchError(
-                        "too_long", f"{int(duration)} s long, the limit is {max_duration} s"
-                    )
+            check_duration(info.get("duration"), max_duration, "the site does not tell the length")
             size = expected_size(info)
             if self.max_size is not None and size and size > self.max_size:
                 raise FetchError(

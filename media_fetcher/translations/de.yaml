@@ -1,10 +1,10 @@
 configuration:
+  access:
+    name: Wer die API nutzen darf
+    description: "home_assistant: nur Home Assistant. token: auch andere Apps und Programme im eigenen Netz, die das API-Token senden. local: auch jedes Gerät im Heimnetz, ohne Token. Home Assistant selbst braucht nie ein Token. Aus dem eigenen Netz ist die API nur erreichbar, wenn du unter „Netzwerk“ auch Port 8100 freigibst."
   token:
     name: API-Token
-    description: Optional. Home Assistant braucht kein Token, solange „Home Assistant vertrauen“ an ist. Setze eines für andere Clients, etwa andere Apps oder, bei gemapptem Port, Programme im eigenen Netz; leer antwortet die API nur Home Assistant (oder niemandem, wenn „Home Assistant vertrauen“ aus ist).
-  trust_home_assistant:
-    name: Home Assistant vertrauen
-    description: Anfragen von der Adresse von Home Assistant im App-Netz (172.30.32.1) brauchen kein Token. Diese Adresse nutzen auch Apps im Host-Netz. Aus braucht auch Home Assistant das Token wie jeder andere Client.
+    description: Für andere Apps und Programme, wenn „Wer die API nutzen darf“ auf token oder local steht. Home Assistant braucht es nicht. Wähle ein langes zufälliges und behandle es wie ein Passwort.
   max_jobs:
     name: Gleichzeitige Aufträge
     description: Wie viele Aufträge gleichzeitig laufen und wie viele Links gleichzeitig geprüft werden; weitere Anfragen bekommen „busy“, bis einer fertig ist.
@@ -21,4 +21,4 @@ configuration:
     name: Protokollstufe
     description: "Wie viel die App protokolliert: debug (mit jeder yt-dlp-Meldung), info, warning oder error."
 network:
-  8099/tcp: Die API auf dem Host, für Clients außerhalb des App-Netzes von Home Assistant (optional)
+  8100/tcp: Die API für das eigene Netz; antwortet nur, wenn „Wer die API nutzen darf“ auf token oder local steht (optional)

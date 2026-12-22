@@ -3,9 +3,11 @@
 from pathlib import Path
 import threading
 
+from aiohttp import web
 import pytest
 
 from conftest import TOKEN, Scenario, bearer, create_app, resolve, wait_for
+from media_fetcher.api import CORE_PEER, create_outer_app
 from media_fetcher.fetcher import Fetcher
 from media_fetcher.jobs import JobManager
 
@@ -107,47 +109,123 @@ async def test_without_a_token_only_home_assistant_gets_in(manager, aiohttp_clie
     assert "Home Assistant only" in await page.text()
 
 
-@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
-async def test_an_untrusted_home_assistant_needs_the_token(manager, aiohttp_client, headers):
-    """trust_home_assistant off: no address passes without the token."""
-    untrusted = await aiohttp_client(
-        create_app(
-            manager,
-            TOKEN,
-            {},
-            "0.3.0",
-            core_peers=frozenset(),
-            page_peers=frozenset({"127.0.0.1"}),
-            settings={"token_set": True, "trust_home_assistant": False},
-        )
-    )
-    resp = await untrusted.get("/api/v1/jobs", headers=headers)
-    assert (
-        resp.status == 401
-        and (await resp.json())["error"]["message"] == "a valid bearer token is required"
-    )
-    assert (await untrusted.get("/api/v1/jobs", headers=bearer())).status == 200
-    text = await (await untrusted.get("/")).text()
-    assert "for every client" in text and "Trust Home Assistant" in text
+HOME = {"X-Requested-With": "test"}
 
 
-async def test_untrusted_and_without_a_token_nobody_gets_in(manager, aiohttp_client):
-    closed = await aiohttp_client(
+def outer(manager, token=TOKEN, home=False, peer=None):
+    """The outer door; with peer, connections seem to come from that address."""
+    app = create_outer_app(create_app(manager, token, {}, "1.0.0"), token, home)
+    if peer is not None:
+
+        @web.middleware
+        async def from_peer(request, handler):
+            return await handler(request.clone(remote=peer))
+
+        app.middlewares.insert(0, from_peer)
+    return app
+
+
+async def test_the_outer_door_trusts_no_address_as_home_assistants(manager, aiohttp_client):
+    """Docker's proxy hands on connections from the network from Home
+    Assistant's address in the app network."""
+    for home in (False, True):
+        client = await aiohttp_client(outer(manager, home=home, peer=CORE_PEER))
+        for headers in ({}, HOME, {**HOME, "Host": "192.168.1.5:8100"}):
+            assert (await client.get("/api/v1/jobs", headers=headers)).status == 401
+        assert (await client.get("/api/v1/jobs", headers=bearer())).status == 200
+
+
+async def test_the_outer_door_has_the_api_but_not_the_page(manager, aiohttp_client):
+    client = await aiohttp_client(outer(manager, peer="172.30.32.2"))
+    for path in ("/", "/icon.png", "/jobs/x/file"):
+        assert (await client.get(path, headers=bearer())).status == 404
+    assert (await client.post("/jobs", json={}, headers=bearer() | HOME)).status == 404
+    assert (await client.get("/api/v1/health")).status == 200
+    assert (await client.get("/api/v1/openapi.yaml")).status == 200
+
+
+async def test_both_doors_share_the_jobs(manager, aiohttp_client):
+    client = await aiohttp_client(outer(manager))
+    resp = await client.post("/api/v1/jobs", json={"url": URL, "kind": "audio"}, headers=bearer())
+    job_id = (await resp.json())["id"]
+    wait_for(manager, job_id, "done")
+    core = await aiohttp_client(
+        create_app(manager, "", {}, "1.0.0", core_peers=frozenset({"127.0.0.1"}))
+    )
+    assert (await core.get(f"/api/v1/jobs/{job_id}")).status == 200
+
+
+@pytest.mark.parametrize(
+    ("peer", "host", "status"),
+    [
+        ("192.168.1.20", "192.168.1.5:8100", 200),
+        ("10.0.3.4", "homeassistant.local:8100", 200),
+        ("172.16.0.9", "HomeAssistant.local.:8100", 200),
+        ("fd00::20", "[fd00::5]:8100", 200),
+        ("fe80::20", "homeassistant:8100", 200),
+        # Not the home network: the internet, the app network, the machine itself
+        ("203.0.113.7", "192.168.1.5:8100", 401),
+        ("2001:db8::7", "192.168.1.5:8100", 401),
+        ("172.30.32.1", "192.168.1.5:8100", 401),
+        ("172.30.33.4", "192.168.1.5:8100", 401),
+        ("127.0.0.1", "192.168.1.5:8100", 401),
+        ("::1", "192.168.1.5:8100", 401),
+        ("", "192.168.1.5:8100", 401),
+        # A foreign name pointed at the host (DNS rebinding), and a broken one
+        ("192.168.1.20", "evil.example:8100", 401),
+        ("192.168.1.20", "homeassistant.local.evil.example", 401),
+        ("192.168.1.20", "[broken", 401),
+    ],
+)
+async def test_who_counts_as_the_home_network(manager, aiohttp_client, peer, host, status):
+    client = await aiohttp_client(outer(manager, token="", home=True, peer=peer))
+    resp = await client.get("/api/v1/jobs", headers=HOME | {"Host": host})
+    assert resp.status == status
+
+
+async def test_a_page_of_another_site_does_not_count_as_the_home_network(manager, aiohttp_client):
+    """Without the header, which only the site itself could send, or with a
+    forwarded address in place of the connection's own."""
+    host = {"Host": "192.168.1.5:8100"}
+    client = await aiohttp_client(outer(manager, home=True, peer="192.168.1.20"))
+    resp = await client.post("/api/v1/jobs", data='{"url": "x", "kind": "audio"}', headers=host)
+    assert resp.status == 401
+    assert "X-Requested-With" in (await resp.json())["error"]["message"]
+    assert (await client.get("/api/v1/jobs", headers=host | bearer())).status == 200
+    client = await aiohttp_client(outer(manager, home=True, peer="203.0.113.7"))
+    forwarded = HOME | host | {"X-Forwarded-For": "192.168.1.20"}
+    assert (await client.get("/api/v1/jobs", headers=forwarded)).status == 401
+
+
+async def test_without_the_home_level_the_home_network_needs_the_token(manager, aiohttp_client):
+    client = await aiohttp_client(outer(manager, peer="192.168.1.20"))
+    headers = HOME | {"Host": "192.168.1.5:8100"}
+    assert (await client.get("/api/v1/jobs", headers=headers)).status == 401
+    assert (await client.get("/api/v1/jobs", headers=headers | bearer())).status == 200
+
+
+@pytest.mark.parametrize(
+    ("access", "en", "de"),
+    [
+        ("home_assistant", "Home Assistant only", "nur Home Assistant"),
+        ("token", "Home Assistant, others with the token", "Home Assistant, andere mit dem Token"),
+        ("local", "Home Assistant and the home network", "Home Assistant und das Heimnetz"),
+    ],
+)
+async def test_the_page_says_who_may_use_the_api(manager, aiohttp_client, access, en, de):
+    client = await aiohttp_client(
         create_app(
             manager,
             "",
             {},
-            "0.3.0",
-            core_peers=frozenset(),
+            "1.0.0",
             page_peers=frozenset({"127.0.0.1"}),
-            settings={"token_set": False, "trust_home_assistant": False},
+            settings={"access": access, "token_set": False},
         )
     )
-    for headers in ({}, bearer()):
-        resp = await closed.get("/api/v1/jobs", headers=headers)
-        assert resp.status == 401 and "nobody" in (await resp.json())["error"]["message"]
-    assert (await closed.get("/api/v1/health")).status == 200
-    assert "none: nobody gets in" in await (await closed.get("/")).text()
+    for lang, text in (("en", en), ("de", de)):
+        page = await (await client.get("/", headers={"Cookie": f"ha_lang={lang}"})).text()
+        assert f"<td>{text}" in page
 
 
 async def test_unknown_routes_are_json(client):
@@ -387,7 +465,7 @@ async def test_app_icon(client, manager, aiohttp_client, monkeypatch):
 async def test_status_page_without_jobs(client):
     page = await (await client.get("/")).text()
     body = page[page.index("<body") :]  # the shared scripts' comments in the head say all sorts
-    assert "No jobs." in body and "from the options" in body and "Home Assistant only" not in body
+    assert "No jobs." in body and "<td>set</td>" in body
 
 
 def test_page_header_has_stamp_refresh_and_settings_in_that_order():
@@ -399,11 +477,9 @@ def test_page_header_has_stamp_refresh_and_settings_in_that_order():
     now = time.mktime((2026, 11, 11, 14, 5, 9, 0, 0, -1))
     ctx = Context(
         manager=None,
-        token="",
         versions={},
         version="1.0.0",
         page_peers=frozenset(),
-        core_peers=frozenset(),
         slug="local_media_fetcher",
     )
     page = render(ctx, [], now=now)
@@ -431,7 +507,7 @@ def test_page_header_has_stamp_refresh_and_settings_in_that_order():
     # Without a slug there is no settings link, the rest stays
     header = re.search(
         r"<header>(.*?)</header>",
-        render(Context(None, "", {}, "1.0.0", frozenset(), frozenset()), [], now=now),
+        render(Context(None, {}, "1.0.0", frozenset()), [], now=now),
     ).group(1)
     assert "/config/app/" not in header and 'id="refresh"' in header and "As of 14:05:09" in header
 
@@ -850,7 +926,7 @@ def test_the_page_names_the_options_as_their_settings_do():
 
     root = Path(__file__).resolve().parents[1] / "media_fetcher/translations"
     labels = {
-        "trust": "trust_home_assistant",
+        "access": "access",
         "max_jobs": "max_jobs",
         "keep_minutes": "keep_minutes",
         "max_size": "max_size_mb",

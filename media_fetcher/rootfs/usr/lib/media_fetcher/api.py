@@ -1,27 +1,32 @@
 """The HTTP API under /api/v1 and a status page for Home Assistant's ingress.
 
-Every endpoint but health and the OpenAPI definition needs "Authorization:
-Bearer <token>", unless the request comes from Home Assistant Core, which the
-app knows by its address in the app network, and the option
-trust_home_assistant is on; without a token in the options nobody else gets
-in. Errors are JSON: {"error": {"code": "...", "message": "..."}}.
+The service has two doors. The inner one (PORT, create_app) is for the app
+network: Home Assistant Core, known by its address there, needs nothing;
+other apps need "Authorization: Bearer <token>". The outer one (OUTER_PORT,
+create_outer_app) is the only port that can be mapped to the host and is
+closed unless the option access opens it. It trusts no address as Home
+Assistant's: Docker's proxy hands on connections from the network from that
+very address. There everyone needs the token or, with access "local", an
+address of the home network (Gate.home). health and the OpenAPI definition
+are open at both. Errors are JSON: {"error": {"code": "...", "message": "..."}}.
 
 The page at / is HTML for Home Assistant's ingress and answers only the
 ingress proxy, so only administrators see it. It shows versions, the options in use
 and the jobs, never the token, and has a form that starts a job and a
-download link for every finished one. Its own endpoints (/jobs, /jobs/{id},
+download link for every finished one. Its own endpoints (/files, /jobs, /jobs/{id},
 /jobs/{id}/file) are the API's without the token: the ingress session is
-the lock, and the writing ones take JSON with an X-Requested-With header
-only, which a form on another site cannot send.
+the lock, and the writing ones need an X-Requested-With header, which a form on another site cannot send.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import functools
 import hmac
 import html
+from ipaddress import ip_address, ip_network
 import json
 import logging
 from pathlib import Path
@@ -35,24 +40,52 @@ from urllib.parse import quote, urlsplit
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from .fetcher import KINDS, Fetcher, FetchError, Versions
-from .jobs import JobManager, JobView, NotReady
+from . import convert
+from .fetcher import KINDS, MB, SPACE_CHECK_EVERY, Fetcher, FetchError, Versions
+from .jobs import ACTIVE, Job, JobManager, JobView, NotReady
 
-PORT = 8099
+PORT = 8099  # in the app network, never mapped to the host
+OUTER_PORT = 8100  # for the host's network, open only while the option access says so
 API = "/api/v1"
 HEALTH = f"{API}/health"
 OPENAPI = Path(__file__).with_name("openapi.yaml")
 OPENAPI_PATH = f"{API}/openapi.yaml"
 INGRESS_PEER = "172.30.32.2"  # the Supervisor's ingress proxy
 CORE_PEER = "172.30.32.1"  # Home Assistant Core: the host's side of the app network
+# The app network: a proxy or tunnel app there, and Docker's own proxy, pass on
+# requests from anywhere, so its addresses never count as the home network
+APP_NETWORK = ip_network("172.30.32.0/23")
+# What a home network uses: private ranges, link-local, IPv6 unique local
+HOME_NETWORKS = tuple(
+    ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+# The host's own names, besides an IP address, in a request without the token
+OWN_HOSTS = frozenset({"homeassistant.local", "homeassistant"})
 INGRESS_HEADER = "X-Forwarded-Prefix"  # the ingress path prefix for the page's links
-PAGE_HEADER = "X-Requested-With"  # on the page's own POST and DELETE
+# On the page's own POST and DELETE, and on requests from the home network
+# without the token: a page of another site cannot send it
+PAGE_HEADER = "X-Requested-With"
 INGRESS_PATH = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]+/?")
 FILENAME = re.compile(r"[^\w\-. ]+")
 ASCII_FILENAME = re.compile(r"[^A-Za-z0-9\-. ]+")
 URL_LENGTH = 2048
-BODY_LENGTH = 64 * 1024
+BODY_LENGTH = 64 * 1024  # of a JSON body; an uploaded file has max_size_mb
+TITLE_LENGTH = 200
+CHUNK = 1024 * 1024  # of an upload, written at once
+# An upload that sends nothing for this long is given up, and so is one that
+# takes this long in all: it holds one of the max_jobs places
+STALL_SECONDS = 60
+UPLOAD_SECONDS = 60 * 60
 DEFAULT_FORMAT = {"audio": "m4a", "video": "mp4"}
+BAD_DURATION = "max_duration must be a whole number of seconds above 0"
 STATUS_CODES = {
     400: "bad_request",
     404: "not_found",
@@ -63,6 +96,7 @@ STATUS_CODES = {
 # Error codes of a job that mean the request itself is refused, by status
 REFUSED = {"invalid_url": 400, "insufficient_storage": 507}
 CONTROL = re.compile(r"[\x00-\x20\x7f]")
+NOT_PRINTED = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ApiError(Exception):
@@ -74,7 +108,7 @@ class ApiError(Exception):
 class Settings(TypedDict, total=False):
     """The options in use, for the page; the token only as whether it is set."""
 
-    trust_home_assistant: bool
+    access: str
     max_jobs: int
     keep_minutes: int
     max_size_mb: int
@@ -92,17 +126,25 @@ class JobCreated(TypedDict):
 @dataclass
 class Context:
     manager: JobManager
-    token: str  # for clients other than Home Assistant Core; "" when none
     versions: Versions
     version: str  # the app's
     page_peers: frozenset[str]  # who may see the status page: the ingress proxy
-    core_peers: frozenset[str]  # who needs no token: Home Assistant Core, or nobody
     slug: str | None = None  # for the link to the app's settings
     settings: Settings = field(default_factory=lambda: Settings())
     probes: int = 0  # info requests running now; at most max_jobs
 
 
+@dataclass(frozen=True)
+class Gate:
+    """Who gets into the API at one door."""
+
+    token: str = ""  # lets everyone in who sends it; "" when none does
+    core_peers: frozenset[str] = frozenset()  # who needs no token: Home Assistant Core
+    home: bool = False  # the home network needs no token either
+
+
 CTX = web.AppKey("ctx", Context)
+GATE = web.AppKey("gate", Gate)
 
 
 def error(status: int, code: str, message: str, **headers: str) -> web.Response:
@@ -118,7 +160,7 @@ async def errors(request: web.Request, handler: Handler) -> web.StreamResponse:
     except ApiError as err:
         return error(err.status, err.code, err.message)
     except web.HTTPException as err:
-        if err.status >= 400 and (request.path.startswith(API) or request.path.startswith("/jobs")):
+        if err.status >= 400 and request.path.startswith((API, "/jobs", "/files")):
             return error(err.status, STATUS_CODES.get(err.status, "error"), err.reason or "error")
         raise
 
@@ -149,21 +191,55 @@ async def security_headers(request: web.Request, response: web.StreamResponse) -
     response.headers.setdefault("Cache-Control", "no-store")
 
 
+def from_home(request: web.Request) -> bool:
+    """Whether a request may count as one from the home network.
+
+    Its sender has an address a home network uses (the connection's own,
+    never a forwarded header), it carries PAGE_HEADER, which a page of another
+    site cannot send, and it names the host by an IP address or one of its own
+    names, so a foreign name pointed at it (DNS rebinding) does not count."""
+    if PAGE_HEADER not in request.headers:
+        return False
+    try:
+        sender = ip_address(request.remote or "")
+        host = (urlsplit(f"//{request.host}").hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if sender in APP_NETWORK or not any(sender in network for network in HOME_NETWORKS):
+        return False
+    if host in OWN_HOSTS:
+        return True
+    try:
+        ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def refusal(gate: Gate) -> str:
+    """What a request that did not get in lacks."""
+    if gate.home:
+        return (
+            f"a valid bearer token is required, or a request from the home network with the "
+            f"header {PAGE_HEADER} that names the host by its IP address"
+        )
+    if gate.token:
+        return "a valid bearer token is required"
+    return "only Home Assistant may call the API: the app's options let nobody else in"
+
+
 @web.middleware
 async def auth(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Home Assistant Core is known by the connection's own address (never a
-    forwarded header); everyone else needs the token from the options."""
+    forwarded header); everyone else gets in as the door's gate says."""
     if request.path.startswith(API) and request.path not in (HEALTH, OPENAPI_PATH):
-        ctx = request.app[CTX]
-        if request.remote not in ctx.core_peers and not bearer_ok(request, ctx.token):
-            message = (
-                "a valid bearer token is required"
-                if ctx.token
-                else "no token is set: only Home Assistant may call the API"
-                if ctx.core_peers
-                else "no token is set and Home Assistant is not trusted: nobody may call the API"
-            )
-            return error(401, "unauthorized", message, **{"WWW-Authenticate": "Bearer"})
+        gate = request.app[GATE]
+        if not (
+            request.remote in gate.core_peers
+            or bearer_ok(request, gate.token)
+            or (gate.home and from_home(request))
+        ):
+            return error(401, "unauthorized", refusal(gate), **{"WWW-Authenticate": "Bearer"})
     return await handler(request)
 
 
@@ -193,24 +269,28 @@ def valid_url(value: object) -> str:
     return value
 
 
-def job_request(data: dict[str, object]) -> tuple[str, str, str, int | None]:
-    url = valid_url(data.get("url"))
+def target(data: Mapping[str, object], kinds: Mapping[str, tuple[str, ...]]) -> tuple[str, str]:
+    """The kind and the format a request asks for, out of kinds."""
     kind = data.get("kind")
-    # A string first: a list or an object cannot be looked up in KINDS
-    if not isinstance(kind, str) or kind not in KINDS:
+    # A string first: a list or an object cannot be looked up in kinds
+    if not isinstance(kind, str) or kind not in kinds:
         raise ApiError(400, "invalid_request", "kind must be audio or video")
     fmt = data.get("format", DEFAULT_FORMAT[kind])
-    if fmt not in KINDS[kind]:
+    if fmt not in kinds[kind]:
         raise ApiError(
-            400, "invalid_request", f"format for {kind} must be one of {', '.join(KINDS[kind])}"
+            400, "invalid_request", f"format for {kind} must be one of {', '.join(kinds[kind])}"
         )
+    return kind, str(fmt)
+
+
+def job_request(data: dict[str, object]) -> tuple[str, str, str, int | None]:
+    url = valid_url(data.get("url"))
+    kind, fmt = target(data, KINDS)
     max_duration = data.get("max_duration")
     if max_duration is not None and (
         isinstance(max_duration, bool) or not isinstance(max_duration, int) or max_duration <= 0
     ):
-        raise ApiError(
-            400, "invalid_request", "max_duration must be a whole number of seconds above 0"
-        )
+        raise ApiError(400, "invalid_request", BAD_DURATION)
     return url, kind, fmt, max_duration
 
 
@@ -218,6 +298,10 @@ def job_request(data: dict[str, object]) -> tuple[str, str, str, int | None]:
 async def health(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     return web.json_response({"ok": True, "version": ctx.version, **ctx.versions})
+
+
+def busy(manager: JobManager) -> ApiError:
+    return ApiError(429, "busy", f"{manager.max_jobs} jobs are running, try again later")
 
 
 def refused(err: FetchError) -> ApiError:
@@ -262,12 +346,84 @@ async def start_job(request: web.Request) -> JobCreated:
         raise refused(err) from err
     job = ctx.manager.create(url, kind, fmt, max_duration)
     if job is None:
-        raise ApiError(429, "busy", f"{ctx.manager.max_jobs} jobs are running, try again later")
+        raise busy(ctx.manager)
     return {"id": job.id, "state": "queued"}
 
 
 async def create_job(request: web.Request) -> web.Response:
     return web.json_response(await start_job(request), status=201)
+
+
+# --- an uploaded file -----------------------------------------------------------------------------
+def file_request(query: Mapping[str, str]) -> tuple[str, str, str | None, int | None]:
+    """What the query of an upload asks for: kind, format, title, max_duration."""
+    kind, fmt = target(query, convert.KINDS)
+    title = " ".join(NOT_PRINTED.sub(" ", query.get("title", "")).split())[:TITLE_LENGTH]
+    limit = query.get("max_duration")
+    if limit is not None and not re.fullmatch(r"0*[1-9][0-9]{0,8}", limit, re.ASCII):
+        raise ApiError(400, "invalid_request", BAD_DURATION)
+    return kind, fmt, title or None, int(limit) if limit else None
+
+
+async def receive(request: web.Request, job: Job) -> None:
+    """Writes the request's body into the job's folder as it arrives."""
+    fetcher = request.app[CTX].manager.fetcher
+    limit = fetcher.max_size
+    too_large = ApiError(413, "too_large", f"larger than the limit of {(limit or 0) // MB} MB")
+    length = request.content_length
+    if limit is not None and (length or 0) > limit:
+        raise too_large
+    full = ApiError(507, "insufficient_storage", "less than 1 GiB would stay free")
+    if not await asyncio.to_thread(fetcher.space_left, job.directory, length or 0):
+        raise full
+    await asyncio.to_thread(job.directory.mkdir, parents=True, exist_ok=True)
+    done, next_space_check = 0, SPACE_CHECK_EVERY
+    # A read returns what the network has brought, often a few KB: gathered, so
+    # that not each of them takes a thread to write
+    buffer = bytearray()
+    handle = await asyncio.to_thread((job.directory / convert.SOURCE).open, "wb")
+    try:
+        async with asyncio.timeout(UPLOAD_SECONDS):
+            while True:
+                async with asyncio.timeout(STALL_SECONDS):
+                    chunk = await request.content.read(CHUNK)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if limit is not None and done > limit:
+                    raise too_large
+                if done >= next_space_check:
+                    next_space_check = done + SPACE_CHECK_EVERY
+                    if not await asyncio.to_thread(fetcher.space_left, job.directory):
+                        raise full
+                if job.is_cancelled():
+                    raise ApiError(409, "cancelled", "the job was deleted while the file arrived")
+                buffer += chunk
+                if len(buffer) >= CHUNK:
+                    await asyncio.to_thread(handle.write, buffer)
+                    buffer.clear()
+                job.progress(done, length)
+            await asyncio.to_thread(handle.write, buffer)
+    except TimeoutError:
+        raise ApiError(408, "stalled", "the upload stalled or took too long") from None
+    finally:
+        await asyncio.to_thread(handle.close)
+    if not done:
+        raise ApiError(400, "empty_file", "the body holds the file, and it is empty")
+
+
+async def create_file_job(request: web.Request) -> web.Response:
+    manager = request.app[CTX].manager
+    job = manager.receive(*file_request(request.query))
+    if job is None:
+        raise busy(manager)
+    try:
+        await receive(request, job)
+    except BaseException:  # also when the client went away
+        await asyncio.to_thread(manager.abandon, job)
+        raise
+    manager.submit(job)
+    return web.json_response({"id": job.id, "state": "queued"}, status=201)
 
 
 async def list_jobs(request: web.Request) -> web.Response:
@@ -353,6 +509,11 @@ async def page_create_job(request: web.Request) -> web.Response:
     return web.json_response(await start_job(request), status=201)
 
 
+async def page_create_file_job(request: web.Request) -> web.Response:
+    page_only(request, writing=True)
+    return await create_file_job(request)
+
+
 async def page_delete_job(request: web.Request) -> web.Response:
     page_only(request, writing=True)
     return await delete_job(request)
@@ -394,13 +555,26 @@ section.fetch {
   margin: 0 auto; padding: 16px 16px 0; max-width: 1040px;
   padding-right: calc(16px + var(--ha-inset-right)); padding-left: calc(16px + var(--ha-inset-left));
 }
-section.fetch .card { margin-bottom: 0; }
-#fetch { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
-#fetch .field { margin-top: 0; }
-#fetch .url { flex: 1 1 320px; min-width: 0; }
-#fetch .field input, #fetch .field select { height: 46px; }
-#fetch .button { margin-bottom: 3px; }
-#message { margin: 12px 0 0; min-height: 1.5em; }
+section.fetch .card:last-child { margin-bottom: 0; }
+section.fetch form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 16px; }
+section.fetch .field { margin-top: 0; }
+section.fetch .url, section.fetch .file { flex: 1 1 320px; min-width: 0; }
+section.fetch .field input, section.fetch .field select { height: 46px; }
+section.fetch .button { margin-bottom: 3px; }
+section.fetch .field select { width: 240px; max-width: 100%; }
+/* The browser's own file button speaks the browser's language: it lies unseen over
+   a field that speaks Home Assistant's, and still takes clicks, keys and drops */
+#convert .file { position: relative; }
+#convert .file input { position: absolute; bottom: 0; left: 0; width: 100%; opacity: 0; cursor: pointer; }
+#convert .pick {
+  display: block; box-sizing: border-box; height: 46px; padding: 0 12px; line-height: 46px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--secondary-text-color); background: var(--ha-form-background);
+  border-bottom: 1px solid var(--secondary-text-color); border-radius: 8px 8px 0 0;
+}
+#convert .pick.chosen { color: var(--primary-text-color); }
+#convert .file input:focus-visible + .pick { outline: 2px solid var(--primary-color); }
+#message, #file-message { margin: 12px 0 0; min-height: 1.5em; }
 .busy { color: var(--primary-color); }
 a.download { font-weight: var(--ha-font-weight-medium); }
 .list .button { height: 32px; padding: 0 12px; }
@@ -484,24 +658,49 @@ SCRIPT = """(() => {
     // The page's own texts in its language, from the server
     const text = JSON.parse(document.body.dataset.text || "{}");
     const headers = { "Content-Type": "application/json", "X-Requested-With": "media-fetcher" };
-    const say = (text, bad) => {
-      const m = document.querySelector("#message");
+    const say = (text, bad, where = "#message") => {
+      const m = document.querySelector(where);
       m.textContent = text;
       m.className = bad ? "error" : "muted";
+    };
+    const reason = (data, resp) => (data.error && data.error.message) || resp.statusText;
+    // Starts a job and says so, or why not
+    const start = async (path, options, where) => {
+      try {
+        const resp = await fetch(base + path, { method: "POST", ...options });
+        const data = await resp.json();
+        if (resp.ok) say(text.started.replace("ID", data.id), false, where);
+        else say(reason(data, resp), true, where);
+        return resp.ok;
+      } catch (e) { say(text.failed + e, true, where); return false; }
     };
     document.querySelector("#fetch").addEventListener("submit", async (event) => {
       event.preventDefault();
       const form = event.target, [kind, format] = form.target.value.split("/");
       const body = { url: form.url.value.trim(), kind, format };
       say(text.starting);
-      try {
-        const resp = await fetch(base + "/jobs", { method: "POST", headers, body: JSON.stringify(body) });
-        const data = await resp.json();
-        if (!resp.ok) { say((data.error && data.error.message) || resp.statusText, true); return; }
-        say(text.started.replace("ID", data.id));
-        form.url.value = "";
-        update();
-      } catch (e) { say(text.failed + e, true); }
+      if (await start("/jobs", { headers, body: JSON.stringify(body) })) { form.url.value = ""; update(); }
+    });
+    const chosen = () => {
+      const file = document.querySelector("#convert").file.files[0], pick = document.querySelector("#convert .pick");
+      pick.textContent = file ? file.name : text.choose;
+      pick.classList.toggle("chosen", !!file);
+    };
+    document.querySelector("#convert").addEventListener("change", chosen);
+    chosen();  // the browser may have kept the file across a reload
+    document.querySelector("#convert").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.target, file = form.file.files[0], [kind, format] = form.target.value.split("/");
+      if (!file) return;
+      const button = form.querySelector("button");
+      const query = new URLSearchParams({ kind, format, title: file.name.replace(/\\.[^.]+$/, "") });
+      say(text.uploading, false, "#file-message");
+      button.disabled = true;
+      setTimeout(update, 500);
+      const options = { body: file, headers: { ...headers, "Content-Type": "application/octet-stream" } };
+      if (await start("/files?" + query, options, "#file-message")) { form.file.value = ""; chosen(); }
+      button.disabled = false;
+      update();
     });
     document.addEventListener("click", async (event) => {
       if (event.target.closest("#refresh")) { event.preventDefault(); location.reload(); return; }
@@ -510,13 +709,12 @@ SCRIPT = """(() => {
       button.disabled = true;
       try {
         const resp = await fetch(base + "/jobs/" + button.dataset.delete, { method: "DELETE", headers });
-        if (!resp.ok) { const data = await resp.json(); say((data.error && data.error.message) || resp.statusText, true); }
+        if (!resp.ok) { const data = await resp.json(); say(reason(data, resp), true); }
       } catch (e) { say(text.failed + e, true); }
       update();
     });
   });
 })();""".replace("NAMES", json.dumps(THEME_VARS)).replace("REFRESH", str(REFRESH))
-TARGETS = (("Audio", "audio", KINDS["audio"]), ("Video", "video", KINDS["video"]))
 # Material Design Icons (Apache 2.0), as Home Assistant draws them
 MENU_ICON = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z"
 REFRESH_ICON = (
@@ -569,6 +767,13 @@ class Text(TypedDict):
     format: str
     keep: str
     hint: str
+    convert: str
+    convert_button: str
+    file: str
+    file_hint: str
+    choose: str
+    uploaded: str
+    uploading: str
     starting: str
     started: str
     failed: str
@@ -586,11 +791,10 @@ class Text(TypedDict):
     none: str
     api_definition: str
     api_token: str
-    token_others: str
-    token_all: str
-    token_ha_only: str
-    token_nobody: str
-    trust: str
+    token_set: str
+    token_none: str
+    access: str
+    accesses: dict[str, str]
     yes: str
     no: str
     max_jobs: str
@@ -615,6 +819,13 @@ TEXT: dict[str, Text] = {
         "format": "Format",
         "keep": " (keep the source format)",
         "hint": "Paste a link, pick a format, and download the file from the list below when the job is done.",
+        "convert": "Convert a file",
+        "convert_button": "Convert",
+        "file": "File",
+        "choose": "Choose a file …",
+        "file_hint": "Audio becomes the format you pick, also from a video. Video only changes its container.",
+        "uploaded": "uploaded file",
+        "uploading": "Uploading …",
         "starting": "Starting …",
         "started": "Job ID started; the download link appears below when it is done.",
         "failed": "The request failed: ",
@@ -632,11 +843,14 @@ TEXT: dict[str, Text] = {
         "none": "none",
         "api_definition": "API definition",
         "api_token": "API token",
-        "token_others": "from the options, for clients other than Home Assistant",
-        "token_all": "from the options, for every client",
-        "token_ha_only": "none: Home Assistant only",
-        "token_nobody": "none: nobody gets in",
-        "trust": "Trust Home Assistant",
+        "token_set": "set",
+        "token_none": "none",
+        "access": "Who may use the API",
+        "accesses": {
+            "home_assistant": "Home Assistant only",
+            "token": "Home Assistant, others with the token",
+            "local": "Home Assistant and the home network, others with the token",
+        },
         "yes": "yes",
         "no": "no",
         "max_jobs": "Concurrent jobs",
@@ -644,6 +858,7 @@ TEXT: dict[str, Text] = {
         "max_size": "Largest file",
         "any_site": "Allow any site",
         "states": {
+            "uploading": "uploading",
             "queued": "queued",
             "probing": "probing",
             "downloading": "downloading",
@@ -666,6 +881,13 @@ TEXT: dict[str, Text] = {
         "format": "Format",
         "keep": " (Format der Quelle behalten)",
         "hint": "Link einfügen, Format wählen und die Datei unten aus der Liste laden, sobald der Auftrag fertig ist.",
+        "convert": "Datei umwandeln",
+        "convert_button": "Umwandeln",
+        "file": "Datei",
+        "choose": "Datei auswählen …",
+        "file_hint": "Audio bekommt das gewählte Format, auch aus einem Video. Video wechselt nur den Container.",
+        "uploaded": "hochgeladene Datei",
+        "uploading": "Wird hochgeladen …",
         "starting": "Wird gestartet …",
         "started": "Auftrag ID gestartet; der Download-Link erscheint unten, sobald er fertig ist.",
         "failed": "Die Anfrage ist fehlgeschlagen: ",
@@ -683,11 +905,14 @@ TEXT: dict[str, Text] = {
         "none": "keine",
         "api_definition": "API-Beschreibung",
         "api_token": "API-Token",
-        "token_others": "aus den Optionen, für andere Clients als Home Assistant",
-        "token_all": "aus den Optionen, für jeden Client",
-        "token_ha_only": "keines: nur Home Assistant",
-        "token_nobody": "keines: niemand kommt herein",
-        "trust": "Home Assistant vertrauen",
+        "token_set": "gesetzt",
+        "token_none": "keines",
+        "access": "Wer die API nutzen darf",
+        "accesses": {
+            "home_assistant": "nur Home Assistant",
+            "token": "Home Assistant, andere mit dem Token",
+            "local": "Home Assistant und das Heimnetz, andere mit dem Token",
+        },
         "yes": "ja",
         "no": "nein",
         "max_jobs": "Gleichzeitige Aufträge",
@@ -695,6 +920,7 @@ TEXT: dict[str, Text] = {
         "max_size": "Größte Datei",
         "any_site": "Beliebige Seiten erlauben",
         "states": {
+            "uploading": "wird hochgeladen",
             "queued": "wartet",
             "probing": "prüft",
             "downloading": "lädt",
@@ -753,7 +979,7 @@ def _job_row(job: JobView, base: str, t: Text) -> str:
     state = job["state"]
     cls = STATE_CLASS.get(state, "busy")
     detail = ""
-    if state == "downloading":
+    if state in ("uploading", "downloading"):
         detail = (
             f"{_size(job['done_bytes'])} {t['of']} {_size(job['total_bytes'])}"
             if job["total_bytes"]
@@ -766,7 +992,7 @@ def _job_row(job: JobView, base: str, t: Text) -> str:
         )
     elif state == "failed" and job["error"]:
         detail = f'<span class="error">{esc(job["error"]["code"])}</span>: {esc(job["error"]["message"])}'
-    running = state in ("queued", "probing", "downloading", "converting")
+    running = state in ACTIVE
     action = t["cancel"] if running else t["remove"]
     button = (
         f'<button class="button{"" if running else " danger"}" type="button" '
@@ -781,28 +1007,44 @@ def _job_row(job: JobView, base: str, t: Text) -> str:
     )
     return (
         f'<tr><td class="nowrap"><span class="{cls}">{esc(t["states"].get(state, state))}</span><span class="sub">{esc(job["id"])}</span></td>'
-        f'<td class="title">{title}<span class="sub">{esc(job["url"])}</span></td>'
+        f'<td class="title">{title}<span class="sub">{esc(job["url"] or t["uploaded"])}</span></td>'
         f'<td class="nowrap opt">{esc(job["kind"])} / {esc(job["format"])}<span class="sub">{_duration(job["duration"])}</span></td>'
         f'<td class="result">{detail}<span class="sub">{esc(job["created"] or "")}</span></td>'
         f'<td class="nowrap">{button}</td></tr>'
     )
 
 
-def _form(t: Text) -> str:
-    options = "".join(
-        f'<optgroup label="{label}">'
+def _targets(t: Text, kinds: Mapping[str, tuple[str, ...]]) -> str:
+    """The formats of a form, by kind."""
+    return "".join(
+        f'<optgroup label="{kind.capitalize()}">'
         + "".join(
             f'<option value="{kind}/{fmt}"{" selected" if kind == "audio" and fmt == DEFAULT_FORMAT[kind] else ""}>'
             f"{fmt}{t['keep'] if fmt == 'best' else ''}</option>"
             for fmt in formats
         )
         + "</optgroup>"
-        for label, kind, formats in TARGETS
+        for kind, formats in kinds.items()
     )
+
+
+def _convert_form(t: Text) -> str:
+    return (
+        f'<form id="convert"><label class="field file"><span>{t["file"]}</span>'
+        '<input type="file" name="file" accept="audio/*,video/*" required>'
+        f'<output class="pick">{t["choose"]}</output></label>'
+        f'<label class="field"><span>{t["format"]}</span>'
+        f'<select name="target">{_targets(t, convert.KINDS)}</select></label>'
+        f'<button class="button filled" type="submit">{t["convert_button"]}</button></form>'
+        f'<p id="file-message" class="muted">{t["file_hint"]}</p>'
+    )
+
+
+def _form(t: Text) -> str:
     return (
         f'<form id="fetch"><label class="field url"><span>{t["link"]}</span>'
         '<input type="url" name="url" placeholder="https://…" required autocomplete="off"></label>'
-        f'<label class="field"><span>{t["format"]}</span><select name="target">{options}</select></label>'
+        f'<label class="field"><span>{t["format"]}</span><select name="target">{_targets(t, KINDS)}</select></label>'
         f'<button class="button filled" type="submit">{t["fetch"]}</button></form>'
         f'<p id="message" class="muted">{t["hint"]}</p>'
     )
@@ -877,15 +1119,8 @@ def render(
     s = ctx.settings
     settings = _kv(
         [
-            (
-                t["api_token"],
-                (t["token_others"] if s.get("trust_home_assistant", True) else t["token_all"])
-                if s.get("token_set")
-                else t["token_ha_only"]
-                if s.get("trust_home_assistant", True)
-                else t["token_nobody"],
-            ),
-            (t["trust"], t["yes"] if s.get("trust_home_assistant", True) else t["no"]),
+            (t["access"], t["accesses"].get(s.get("access", ""), "–")),
+            (t["api_token"], t["token_set"] if s.get("token_set") else t["token_none"]),
             (t["max_jobs"], esc(str(s.get("max_jobs", "–")))),
             (t["keep_minutes"], f"{esc(str(s.get('keep_minutes', '–')))} min"),
             (t["max_size"], f"{esc(str(s.get('max_size_mb', '–')))} MB"),
@@ -900,7 +1135,10 @@ def render(
         else f'<div class="content"><p class="muted">{t["no_jobs"]}</p></div>'
     )
     actions = header_actions(ctx.slug, time.time() if now is None else now, lang)
-    say = json.dumps({k: t[k] for k in ("starting", "started", "failed")}, ensure_ascii=False)
+    say = json.dumps(
+        {k: t[k] for k in ("starting", "uploading", "choose", "started", "failed")},
+        ensure_ascii=False,
+    )
     return (
         f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Media Fetcher</title>'
@@ -912,7 +1150,9 @@ def render(
         f'<header>{menu_button(lang)}{APP_ICON_TAG}<h1 class="name">Media Fetcher</h1>'
         f'<div class="actions">{actions}</div></header>'
         f'<section class="fetch"><div class="card"><h2>{t["fetch"]}</h2>'
-        f'<div class="content">{_form(t)}</div></div></section><main>'
+        f'<div class="content">{_form(t)}</div></div>'
+        f'<div class="card"><h2>{t["convert"]}</h2>'
+        f'<div class="content">{_convert_form(t)}</div></div></section><main>'
         f'<div class="card"><h2>{t["jobs"]}</h2>{table}</div>'
         f'<div class="cards"><div class="card"><h2>{t["service"]}</h2><div class="content">{service}</div></div>'
         f'<div class="card"><h2>{t["options"]}</h2><div class="content">{settings}</div></div></div>'
@@ -951,6 +1191,24 @@ async def icon_file(request: web.Request) -> web.Response:
 
 
 # --- the application -------------------------------------------------------------------------
+def _app(ctx: Context, gate: Gate) -> web.Application:
+    """The API behind one door."""
+    app = web.Application(middlewares=[errors, auth], client_max_size=BODY_LENGTH)
+    app.on_response_prepare.append(security_headers)
+    app[CTX] = ctx
+    app[GATE] = gate
+    app.router.add_get(HEALTH, health)
+    app.router.add_get(OPENAPI_PATH, openapi)
+    app.router.add_post(f"{API}/info", info)
+    app.router.add_get(f"{API}/jobs", list_jobs)
+    app.router.add_post(f"{API}/jobs", create_job)
+    app.router.add_post(f"{API}/files", create_file_job)
+    app.router.add_get(f"{API}/jobs/{{id}}", get_job)
+    app.router.add_delete(f"{API}/jobs/{{id}}", delete_job)
+    app.router.add_get(f"{API}/jobs/{{id}}/file", get_file)
+    return app
+
+
 def create_app(
     manager: JobManager,
     token: str,
@@ -961,22 +1219,19 @@ def create_app(
     slug: str | None = None,
     settings: Settings | None = None,
 ) -> web.Application:
-    app = web.Application(middlewares=[errors, auth], client_max_size=BODY_LENGTH)
-    app.on_response_prepare.append(security_headers)
-    app[CTX] = Context(
-        manager, token, versions, version, page_peers, core_peers, slug, settings or {}
-    )
-    app.router.add_get(HEALTH, health)
-    app.router.add_get(OPENAPI_PATH, openapi)
-    app.router.add_post(f"{API}/info", info)
-    app.router.add_get(f"{API}/jobs", list_jobs)
-    app.router.add_post(f"{API}/jobs", create_job)
-    app.router.add_get(f"{API}/jobs/{{id}}", get_job)
-    app.router.add_delete(f"{API}/jobs/{{id}}", delete_job)
-    app.router.add_get(f"{API}/jobs/{{id}}/file", get_file)
+    """The inner door: the API for the app network, and the page."""
+    ctx = Context(manager, versions, version, page_peers, slug, settings or {})
+    app = _app(ctx, Gate(token, core_peers))
     app.router.add_get("/", status_page)
     app.router.add_get("/icon.png", icon_file)
     app.router.add_post("/jobs", page_create_job)
+    app.router.add_post("/files", page_create_file_job)
     app.router.add_delete("/jobs/{id}", page_delete_job)
     app.router.add_get("/jobs/{id}/file", page_file)
     return app
+
+
+def create_outer_app(inner: web.Application, token: str, home: bool) -> web.Application:
+    """The outer door: the same API and jobs for the host's network, without
+    the page and without trust in any address as Home Assistant's."""
+    return _app(inner[CTX], Gate(token, home=home))

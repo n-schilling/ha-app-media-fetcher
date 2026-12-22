@@ -22,7 +22,7 @@ readonly PROFILE=media_fetcher NEGATIVE=media_fetcher_negative
 readonly NEEDED_RULE='  /data/** rwk,'
 data=$(mktemp -d)
 work=$(mktemp -d)
-echo '{"token": "", "max_jobs": 2, "keep_minutes": 60, "max_size_mb": 2000, "allow_any_site": false, "log_level": "debug"}' \
+echo '{"access": "token", "token": "check", "max_jobs": 2, "keep_minutes": 60, "max_size_mb": 2000, "allow_any_site": false, "log_level": "debug"}' \
     > "${data}/options.json"
 start=$(sudo dmesg | wc -l)
 cid=$(docker run -d --security-opt "apparmor=${PROFILE}" -v "${data}:/data" "${image}")
@@ -61,7 +61,7 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 docker exec "${cid}" python3 -c \
-    "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8099/api/v1/health', timeout=2).read().decode())"
+    "import urllib.request; [print(urllib.request.urlopen(f'http://127.0.0.1:{port}/api/v1/health', timeout=2).read().decode()) for port in (8099, 8100)]"
 
 docker exec -i "${cid}" bash -s << 'INSIDE'
 set -euo pipefail
@@ -111,6 +111,40 @@ if out=$(ffmpeg -v error -y -i http://127.0.0.1:8000/a.m4a /tmp/b.m4a 2>&1); the
     fail "ffmpeg reached the network"
 fi
 echo "ok: ffmpeg reaches no address (${out})"
+
+python3 - << 'PYTHON' || fail "an uploaded file is not converted under the profile"
+import json, subprocess, time, urllib.request
+base, headers = "http://127.0.0.1:8099/api/v1", {"Authorization": "Bearer check"}
+def ask(path, data=None):
+    request = urllib.request.Request(base + path, data=data, headers=headers)
+    return urllib.request.urlopen(request, timeout=10).read()
+def run(name, query):
+    job = json.loads(ask("/files?" + query, open(name, "rb").read()))["id"]
+    for _ in range(100):
+        state = json.loads(ask("/jobs/" + job))
+        if state["state"] in ("done", "failed"):
+            return job, state
+        time.sleep(0.2)
+    raise SystemExit("the conversion does not end")
+job, state = run("/tmp/www/a.m4a", "kind=audio&format=mp3&title=Check")
+assert state["state"] == "done" and state["title"] == "Check", state
+assert len(ask(f"/jobs/{job}/file")) == state["size"] > 1000
+# Real ffmpeg: Ogg's tags survive, and opus takes a film's 5.1(side)
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=2", *args], check=True)
+ffmpeg("-metadata", "title=Tagged", "/tmp/tags.ogg")
+ffmpeg("-af", "aformat=channel_layouts=5.1(side)", "-c:a", "ac3", "/tmp/film.mkv")
+job, state = run("/tmp/tags.ogg", "kind=audio&format=mp3")
+assert state["state"] == "done" and state["title"] == "Tagged", state
+assert b"Tagged" in ask(f"/jobs/{job}/file")[:1000]
+job, state = run("/tmp/film.mkv", "kind=audio&format=opus")
+assert state["state"] == "done", state
+# A playlist that names another file is refused as such
+open("/tmp/list", "w").write("ffconcat version 1.0\nfile /tmp/www/a.m4a\n")
+job, state = run("/tmp/list", "kind=audio&format=mp3")
+assert state["state"] == "failed" and state["error"]["code"] == "unsupported_file", state
+PYTHON
+echo "ok: an uploaded file is converted, a playlist refused"
 
 [[ "$(deno eval 'console.log(6 * 7)')" == "42" ]] || fail "Deno does not run under the profile"
 echo "ok: Deno runs JavaScript"

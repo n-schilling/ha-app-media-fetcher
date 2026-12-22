@@ -2,6 +2,38 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-22
+
+The app has proven itself in daily use; from now on the API and the options change incompatibly only with a new major version.
+
+### Before you update
+
+- **You use the API token:** set the new option `access` to `token`. Until then only Home Assistant gets in, and the log says so.
+- **You mapped port 8099:** the mapping ends with the update. Map port 8100 under **Network** instead, to 8099 if your clients should keep their address.
+- **You turned `trust_home_assistant` off:** the option is gone; Home Assistant always gets in without a token.
+- Only Home Assistant uses the API, as with Storybox Plus: nothing to do.
+
+### Added
+
+- Convert files of your own: `POST /api/v1/files` takes an audio or video file and makes m4a, mp3, opus, flac or wav of it, or puts a video into mp4 or mkv. *Convert a file* on the page does the same
+- Jobs have a `source`: `link` or `file`
+- The option `access` says who may use the API besides Home Assistant: nobody (`home_assistant`, the default), whoever sends the token (`token`), or in addition every device in the home network without a token (`local`)
+- Port 8100 for your network. It is closed while `access` is `home_assistant`
+
+### Changed
+
+- A job's `url` is `null` when it converts an uploaded file, and a new state `uploading` comes before `queued`; jobs for links are as before
+- Port 8099 is for the app network only and can no longer be mapped to the host
+- The page shows who may use the API and whether a token is set
+
+### Removed
+
+- The option `trust_home_assistant`
+
+### Security
+
+- With port 8099 mapped, a device in the network could use the API without the token over IPv6 on systems whose app network has no IPv6: Docker hands such connections on from the address the app knows Home Assistant by. The new port 8100 trusts no address as Home Assistant's. Without a mapped port, the default, nobody was affected
+
 ## [0.7.4] - 2026-12-22
 
 ### Fixed

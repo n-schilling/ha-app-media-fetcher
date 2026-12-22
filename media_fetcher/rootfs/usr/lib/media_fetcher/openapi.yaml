@@ -1,19 +1,23 @@
 openapi: 3.1.0
 info:
   title: Media Fetcher
-  version: 0.7.4
-  summary: Fetches audio or video from links yt-dlp understands, as a service in Home Assistant's app network
+  version: 1.0.0
+  summary: Fetches audio or video from links yt-dlp understands and converts uploaded files, as a service in Home Assistant's app network
   description: |
     A small HTTP service of the Media Fetcher app for Home Assistant. `info` tells what a link
     holds; a job fetches it as audio (m4a, mp3, opus, flac, wav or the source's own format) or
     video (mp4, mkv or the source's own container) with yt-dlp, Deno as its JavaScript runtime
-    and ffmpeg for conversions, and serves the file for a while.
+    and ffmpeg for conversions, and serves the file for a while. A job can also convert a file
+    the client uploads.
 
-    Home Assistant Core needs no token while the option `trust_home_assistant` is on (the
-    default): the service knows it by its address in the app network (172.30.32.1, the host's
-    side of it). With the option off Core sends the token too. Every other client sends `Authorization: Bearer <token>`
-    with the token from the app's `token` option on every request but `health` and this
-    definition; with the option empty, only Home Assistant gets in. Errors are
+    On port 8099, in the app network, Home Assistant Core needs no token: the service knows it by
+    its address there (172.30.32.1, the host's side of it). Port 8100 is for your network and
+    trusts no address as Home Assistant's. The app's option `access` says who else gets in:
+    `home_assistant` (the default) nobody, port 8100 is closed; `token` whoever sends
+    `Authorization: Bearer <token>` with the token from the option `token`; `local` in addition
+    requests at port 8100 from a private address that carry the header `X-Requested-With` and name
+    the host by an IP address or as `homeassistant.local`. `health` and this definition are open
+    to everyone who reaches them. Errors are
     `{"error": {"code": "...", "message": "..."}}`; yt-dlp's messages are shortened to their first
     line, at most 200 characters.
   license:
@@ -31,6 +35,15 @@ servers:
       host:
         default: local-media-fetcher
         description: The container's name, e.g. local-media-fetcher for a locally installed copy
+  - url: http://{host}:{port}/api/v1
+    description: Home Assistant's host in your network, with port 8100 mapped and `access` set to `token` or `local`
+    variables:
+      host:
+        default: homeassistant.local
+        description: The host's IP address, or homeassistant.local
+      port:
+        default: "8100"
+        description: The port on the host that 8100 is mapped to
 security:
   - bearer: []
 tags:
@@ -39,7 +52,7 @@ tags:
   - name: links
     description: What a link holds
   - name: jobs
-    description: Fetching a link and picking up the file
+    description: Fetching a link or converting a file, and picking up the result
 paths:
   /health:
     get:
@@ -171,6 +184,104 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /files:
+    post:
+      operationId: convertFile
+      tags: [jobs]
+      summary: Uploads a file and starts its conversion
+      description: |
+        The body is the file itself, not a form; it is written to disk as it arrives and may be
+        sent in chunks without a length. It can be any common audio or video file (mp3, m4a, aac,
+        ogg, opus, flac, wav, aiff, wma, mp4, mov, mkv, webm, avi, ...); its contents count, not
+        a name. Playlists are refused.
+
+        Audio takes the first audio stream, of a video too; one that already has the wanted codec
+        is copied, not re-encoded. Video changes its container only and is never encoded anew; its
+        audio streams and subtitles come along, except subtitles made of pictures (PGS, VobSub, DVB)
+        in an mp4. The file's tags are kept, a cover picture is not. The answer comes once the file has arrived;
+        from then on the job is like one for a link. The uploaded file is deleted with the
+        conversion. An upload counts towards the app's `max_jobs`, and `max_size_mb` limits both
+        the upload and the result.
+      parameters:
+        - name: kind
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [audio, video]
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [m4a, mp3, opus, flac, wav, mp4, mkv]
+          description: "Audio: m4a (default), mp3, opus, flac or wav. Video: mp4 (default) or mkv"
+        - name: title
+          in: query
+          schema:
+            type: string
+          description: The job's title and the title tag of the new file, cut at 200 characters; without it the file's own stays
+          examples:
+            title:
+              value: Good night
+        - name: max_duration
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 999999999
+          description: Seconds; a longer file fails with `too_long`, and so does one that does not tell its length
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: The file has arrived and the job is queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobCreated"
+        "400":
+          description: A wrong parameter, named in the message (`invalid_request`), or an empty body (`empty_file`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "408":
+          description: Nothing arrived for a minute, or the upload took longer than an hour (`stalled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The job was deleted while the file arrived (`cancelled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The file is larger than the app's `max_size_mb` (`too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: As many jobs as the app's `max_jobs` are running (`busy`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "507":
+          description: Less than 1 GiB would stay free on Home Assistant's data partition (`insufficient_storage`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -195,7 +306,7 @@ paths:
       summary: Cancels a running job or deletes a finished one with its file
       description: |
         A running job stops at yt-dlp's next progress step; a conversion that is already running
-        finishes first. Its files are deleted either way. The job shows `cancelled` until its
+        finishes first; the conversion of an uploaded file stops at once. Its files are deleted either way. The job shows `cancelled` until its
         thread has stopped, then it is gone.
       responses:
         "204":
@@ -282,7 +393,7 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: The app's API token from the `token` option; not needed by Home Assistant Core while `trust_home_assistant` is on
+      description: The app's API token from the `token` option; not needed by Home Assistant Core at port 8099, nor by the home network at port 8100 while `access` is `local`
   parameters:
     JobId:
       name: id
@@ -306,7 +417,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Unauthorized:
-      description: No valid bearer token, and not a trusted Home Assistant Core (`unauthorized`)
+      description: No valid bearer token, and nobody the option `access` lets in without one (`unauthorized`); the message says what is missing
       headers:
         WWW-Authenticate:
           schema:
@@ -436,7 +547,7 @@ components:
           const: queued
     Job:
       type: object
-      required: [id, state, url, kind, format, title, duration, done_bytes, total_bytes, filename, size,
+      required: [id, state, source, url, kind, format, title, duration, done_bytes, total_bytes, filename, size,
                  content_type, error, created, finished]
       properties:
         id:
@@ -444,16 +555,22 @@ components:
           pattern: "^[0-9a-f]{16}$"
         state:
           type: string
-          enum: [queued, probing, downloading, converting, done, failed, cancelled]
+          enum: [uploading, queued, probing, downloading, converting, done, failed, cancelled]
           description: |
-            `queued` waits for a thread; `probing` is yt-dlp looking at the link, after which
+            `uploading` is an uploaded file arriving, followed by `done_bytes` and `total_bytes`;
+            `queued` waits for a thread; `probing` is a look at the link or the file, after which
             `title` and `duration` are set; `downloading` follows `done_bytes` and
             `total_bytes` of the current stream (a video restarts them for its audio stream);
             `converting` is ffmpeg at work; `done` has the file; `failed` has `error`;
             `cancelled` is deleted while running, gone once its thread stopped
-        url:
+        source:
           type: string
+          enum: [link, file]
+          description: Whether the job fetches a link or converts an uploaded file
+        url:
+          type: [string, "null"]
           format: uri
+          description: The link; null for an uploaded file
         kind:
           type: string
           enum: [audio, video]
@@ -491,7 +608,7 @@ components:
                 code:
                   type: string
                   enum: [unsupported_url, not_available, live, extract_failed, too_long, too_large,
-                         insufficient_storage, download_failed, convert_failed]
+                         insufficient_storage, download_failed, convert_failed, unsupported_file]
                   description: |
                     `unsupported_url`: no extractor, a playlist, a non-public host or a stream
                     protocol yt-dlp cannot download itself; `not_available`: the site refuses
@@ -503,7 +620,8 @@ components:
                     `max_size_mb`; `insufficient_storage`: the data partition ran low while
                     downloading; `download_failed` and `convert_failed`: the phase that failed
                     (`convert_failed` also for a download that is a playlist or manifest
-                    instead of a media file)
+                    instead of a media file); `unsupported_file`: the uploaded file is no audio
+                    or video file, lacks the wanted stream, or its video does not fit into mp4
                 message:
                   type: string
         created:

@@ -28,7 +28,7 @@ from media_fetcher.jobs import Job, JobManager, content_type
 
 ROOT = Path("/tmp/jobs")
 SETTINGS = {
-    "trust_home_assistant": True,
+    "access": "home_assistant",
     "max_jobs": 2,
     "keep_minutes": 60,
     "max_size_mb": 2000,

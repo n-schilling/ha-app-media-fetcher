@@ -44,8 +44,8 @@ def options(**changes):
     from media_fetcher.config import Config
 
     base = dict(
+        access="home_assistant",
         token="",
-        trust_home_assistant=True,
         max_jobs=2,
         keep_minutes=60,
         max_size_mb=2000,
@@ -55,18 +55,29 @@ def options(**changes):
     return Config(**(base | changes))
 
 
-def test_only_a_trusted_home_assistant_passes_without_the_token():
-    assert main.trusted_peers(options()) == frozenset({"172.30.32.1"})
-    assert main.trusted_peers(options(trust_home_assistant=False)) == frozenset()
-
-
 def test_the_log_says_who_gets_in():
-    assert "not let in" in main.access_line(options())
-    assert "other clients take the token" in main.access_line(options(token="t"))
-    assert "Home Assistant included" in main.access_line(
-        options(token="t", trust_home_assistant=False)
-    )
-    assert "nobody is let in" in main.access_line(options(trust_home_assistant=False))
+    assert main.access_line(options(token="t")) == "Home Assistant only"
+    line = main.access_line(options(access="token", token="t"))
+    assert line == "Home Assistant without a token, other clients with the token"
+    assert "no other clients (no token set)" in main.access_line(options(access="token"))
+    line = main.access_line(options(access="local"))
+    assert "the home network without a token" in line and "no token set" in line
+
+
+@pytest.mark.parametrize(
+    ("access", "token", "opens", "warning"),
+    [
+        ("home_assistant", "", False, ""),
+        ("home_assistant", "t", False, "nobody can use the token"),
+        ("token", "", False, "no token is set"),
+        ("token", "t", True, ""),
+        ("local", "", True, ""),
+        ("local", "t", True, ""),
+    ],
+)
+def test_when_the_outer_door_opens(caplog, access, token, opens, warning):
+    assert main.outer_door(options(access=access, token=token)) is opens
+    assert warning in caplog.text and bool(caplog.text) is bool(warning)
 
 
 def test_the_hostname_comes_from_the_environment_else_the_system(monkeypatch):
@@ -124,13 +135,21 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog):
-    port = free_port()
+@pytest.fixture
+def ports(monkeypatch):
+    """Free ports in place of the inner and the outer one."""
+    port, outer = free_port(), free_port()
     monkeypatch.setattr(main, "PORT", port)
+    monkeypatch.setattr(main, "OUTER_PORT", outer)
+    return port, outer
+
+
+async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog, ports):
+    port, outer = ports
     monkeypatch.setenv("HOSTNAME", "a0d7b954-media-fetcher")
     manager = Stopping()
     versions = {"yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5"}
-    cfg = options(token="t", trust_home_assistant=False)
+    cfg = options(token="t", access="token")
     built = {}
 
     def create_app(*args, **kwargs):
@@ -153,30 +172,52 @@ async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog):
                     assert time.monotonic() < deadline, "the service did not start"
                     await asyncio.sleep(0.02)
             assert health == {"ok": True, "version": "0.7.4", **versions}
-            # Home Assistant's address is not trusted either; the settings
-            # link uses the app's slug, the page shows the options in use
-            assert built["core_peers"] == frozenset() and built["slug"] == "a0d7b954_media_fetcher"
+            # The settings link uses the app's slug, the page shows the options in use
+            assert built["slug"] == "a0d7b954_media_fetcher"
             assert built["settings"] == {
-                "trust_home_assistant": False,
+                "access": "token",
                 "max_jobs": 2,
                 "keep_minutes": 60,
                 "max_size_mb": 2000,
                 "allow_any_site": False,
                 "token_set": True,
             }
-            # The token from the options guards the API; Home Assistant is not trusted
-            async with session.get(f"{base}/jobs") as resp:
-                assert resp.status == 401
-            async with session.get(f"{base}/jobs", headers={"Authorization": "Bearer t"}) as resp:
-                assert resp.status == 200
+            # The token from the options guards the API at both doors
+            outside = f"http://127.0.0.1:{outer}/api/v1"
+            for door in (base, outside):
+                async with session.get(f"{door}/jobs") as resp:
+                    assert resp.status == 401
+                async with session.get(
+                    f"{door}/jobs", headers={"Authorization": "Bearer t"}
+                ) as resp:
+                    assert resp.status == 200
             assert not task.done()
             os.kill(os.getpid(), signal.SIGTERM)
             await asyncio.wait_for(task, 5)
             assert manager.stopped
-            with pytest.raises(aiohttp.ClientConnectionError):
-                await session.get(f"{base}/health")
-    assert f"API on port {port}: every client, Home Assistant included" in caplog.text
+            for door in (base, outside):
+                with pytest.raises(aiohttp.ClientConnectionError):
+                    await session.get(f"{door}/health")
+    assert f"API on port {port} and {outer}: Home Assistant without a token" in caplog.text
     assert "Stopping" in caplog.text
+
+
+async def test_for_home_assistant_only_the_outer_port_stays_closed(caplog, ports):
+    """A token that is set does not count either."""
+    port, outer = ports
+    with caplog.at_level(logging.INFO, "media_fetcher"):
+        task = asyncio.create_task(main.serve(options(token="t"), Stopping(), {}, "1.0.0"))
+        deadline = time.monotonic() + 5
+        while "API on port" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        async with aiohttp.ClientSession(headers={"Authorization": "Bearer t"}) as session:
+            async with session.get(f"http://127.0.0.1:{port}/api/v1/jobs") as resp:
+                assert resp.status == 401
+            with pytest.raises(aiohttp.ClientConnectionError):
+                await session.get(f"http://127.0.0.1:{outer}/api/v1/health")
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(task, 5)
+    assert f"API on port {port}: Home Assistant only" in caplog.text
 
 
 def test_unusable_options_end_the_start_with_the_reason(monkeypatch, caplog):
