@@ -1,5 +1,5 @@
 name: Media Fetcher
-version: "1.0.0"
+version: "1.0.1"
 slug: media_fetcher
 image: ghcr.io/n-schilling/{arch}-media-fetcher
 description: Fetches audio or video from links that yt-dlp understands and converts files of your own, as a small HTTP service for integrations and automations

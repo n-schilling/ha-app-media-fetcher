@@ -42,7 +42,7 @@ from aiohttp.typedefs import Handler
 
 from . import convert
 from .fetcher import KINDS, MB, SPACE_CHECK_EVERY, Fetcher, FetchError, Versions
-from .jobs import ACTIVE, Job, JobManager, JobView, NotReady
+from .jobs import ACTIVE, Job, JobManager, JobView, NotReady, clean_title
 
 PORT = 8099  # in the app network, never mapped to the host
 OUTER_PORT = 8100  # for the host's network, open only while the option access says so
@@ -78,7 +78,6 @@ FILENAME = re.compile(r"[^\w\-. ]+")
 ASCII_FILENAME = re.compile(r"[^A-Za-z0-9\-. ]+")
 URL_LENGTH = 2048
 BODY_LENGTH = 64 * 1024  # of a JSON body; an uploaded file has max_size_mb
-TITLE_LENGTH = 200
 CHUNK = 1024 * 1024  # of an upload, written at once
 # An upload that sends nothing for this long is given up, and so is one that
 # takes this long in all: it holds one of the max_jobs places
@@ -96,7 +95,6 @@ STATUS_CODES = {
 # Error codes of a job that mean the request itself is refused, by status
 REFUSED = {"invalid_url": 400, "insufficient_storage": 507}
 CONTROL = re.compile(r"[\x00-\x20\x7f]")
-NOT_PRINTED = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 class ApiError(Exception):
@@ -358,11 +356,11 @@ async def create_job(request: web.Request) -> web.Response:
 def file_request(query: Mapping[str, str]) -> tuple[str, str, str | None, int | None]:
     """What the query of an upload asks for: kind, format, title, max_duration."""
     kind, fmt = target(query, convert.KINDS)
-    title = " ".join(NOT_PRINTED.sub(" ", query.get("title", "")).split())[:TITLE_LENGTH]
+    title = clean_title(query.get("title", ""))
     limit = query.get("max_duration")
     if limit is not None and not re.fullmatch(r"0*[1-9][0-9]{0,8}", limit, re.ASCII):
         raise ApiError(400, "invalid_request", BAD_DURATION)
-    return kind, fmt, title or None, int(limit) if limit else None
+    return kind, fmt, title, int(limit) if limit else None
 
 
 async def receive(request: web.Request, job: Job) -> None:

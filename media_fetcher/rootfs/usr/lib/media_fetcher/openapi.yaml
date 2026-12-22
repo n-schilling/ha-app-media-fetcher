@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Media Fetcher
-  version: 1.0.0
+  version: 1.0.1
   summary: Fetches audio or video from links yt-dlp understands and converts uploaded files, as a service in Home Assistant's app network
   description: |
     A small HTTP service of the Media Fetcher app for Home Assistant. `info` tells what a link
@@ -621,7 +621,8 @@ components:
                     downloading; `download_failed` and `convert_failed`: the phase that failed
                     (`convert_failed` also for a download that is a playlist or manifest
                     instead of a media file); `unsupported_file`: the uploaded file is no audio
-                    or video file, lacks the wanted stream, or its video does not fit into mp4
+                    or video file, lacks the wanted stream, has a title larger than 1 MB, or its
+                    video does not fit into mp4
                 message:
                   type: string
         created:

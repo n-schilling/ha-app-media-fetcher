@@ -103,7 +103,7 @@ yt-dlp's message is shortened to its first line, at most 200 characters, without
 No token needed from anyone. The versions the service runs with; `js_runtime` or `ffmpeg` is `null` when missing.
 
 ```json
-{"ok": true, "version": "1.0.0", "yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5-0"}
+{"ok": true, "version": "1.0.1", "yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5-0"}
 ```
 
 ### `POST /info`
@@ -264,7 +264,7 @@ stateDiagram-v2
 | `insufficient_storage` | Less than 1 GiB was left on the data partition while downloading |
 | `download_failed` | The download failed |
 | `convert_failed` | The conversion failed, or the download was a playlist or manifest instead of a media file |
-| `unsupported_file` | The uploaded file is no audio or video file, lacks the wanted stream, or its video does not fit into mp4 |
+| `unsupported_file` | The uploaded file is no audio or video file, lacks the wanted stream, has a title larger than 1 MB, or its video does not fit into mp4 |
 
 A finished job disappears `keep_minutes` after `finished`, its file with it; `GET` then answers `404`.
 

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 import logging
 from pathlib import Path
+import re
 import secrets
 import shutil
 import threading
@@ -28,6 +29,8 @@ from .ytdlp import DownloadCancelled, Info
 
 LOGGER = logging.getLogger("media_fetcher.jobs")
 
+TITLE_LENGTH = 200
+NOT_PRINTED = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 ACTIVE = frozenset({"uploading", "queued", "probing", "downloading", "converting"})
 CONTENT_TYPES = {
     "m4a": "audio/mp4",
@@ -48,6 +51,12 @@ def content_type(path: Path) -> str:
     """By the fixed table only: a guess could name text/html or SVG, which a
     browser would render in Home Assistant's origin."""
     return CONTENT_TYPES.get(path.suffix.lstrip(".").lower(), "application/octet-stream")
+
+
+def clean_title(text: str) -> str | None:
+    """A title on one line and of a sensible length, wherever it comes from."""
+    # Cut twice: the first keeps the work small
+    return " ".join(NOT_PRINTED.sub(" ", text[: 10 * TITLE_LENGTH]).split())[:TITLE_LENGTH] or None
 
 
 def _iso(ts: float) -> str:
@@ -138,7 +147,7 @@ class Job:
         duration = info.get("duration")
         title = info.get("title")
         with self._lock:
-            self.title = title if isinstance(title, str) else None
+            self.title = clean_title(title) if isinstance(title, str) else None
             self.duration = round(duration) if isinstance(duration, (int, float)) else None
 
     def progress(self, done: float, total: float | None) -> None:

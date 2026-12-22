@@ -2,6 +2,16 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-22
+
+### Changed
+
+- A job's title is one line of at most 200 characters, also when it comes from a site or from the uploaded file
+
+### Security
+
+- An uploaded file with a title or other tags of many megabytes no longer fills the memory: of the tags the app reads the title only, and refuses a file whose title is larger than 1 MB as `unsupported_file`
+
 ## [1.0.0] - 2026-12-22
 
 The app has proven itself in daily use; from now on the API and the options change incompatibly only with a new major version.

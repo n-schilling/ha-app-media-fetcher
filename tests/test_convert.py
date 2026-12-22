@@ -294,6 +294,21 @@ async def test_what_is_no_media_file(client, manager, tools):
     assert error["code"] == "unsupported_file" and "Invalid data found" in error["message"]
 
 
+@pytest.mark.parametrize("wait", ["", "sys.stdout.flush(); time.sleep(60)"])
+async def test_tags_of_any_size_are_not_read(client, manager, tools, wait):
+    """Neither from a program that has ended nor from one still writing."""
+    tools._write("ffprobe", f"print('x' * 1_000_001); {wait}")
+    error = await failed(client, manager)
+    assert error == {"code": "unsupported_file", "message": "the file's tags are too large"}
+
+
+async def test_a_title_from_the_file_is_one_short_line(client, manager, tools):
+    tags = {"title": "A\n\x00 long " + "title " * 1000}
+    tools.ffprobe(json.dumps({**AUDIO, "format": {"tags": tags}}))
+    job = await run(client, manager, "done")
+    assert job["title"].startswith("A long title title") and len(job["title"]) == 200
+
+
 async def test_a_conversion_that_fails(client, manager, tools):
     tools.ffmpeg("sys.stderr.write('Conversion failed!'); sys.exit(1)")
     assert await failed(client, manager) == {

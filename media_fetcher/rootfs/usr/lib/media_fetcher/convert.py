@@ -17,6 +17,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -57,6 +58,7 @@ PROBE_SECONDS = 60
 # The longest a conversion may take, so a file made to stall ends as well
 CONVERT_SECONDS = 60 * 60
 LOOK_EVERY = 0.2  # seconds between looks at a running program
+OUTPUT_LENGTH = MB  # of what ffprobe tells; a file can bring a title of any size
 ERROR_LINES = 5  # of what ffmpeg says, the last ones are kept
 
 
@@ -77,6 +79,11 @@ def _run(
 ) -> tuple[int, str, list[str]]:
     """Runs a program in directory: exit code, output, last lines of its
     errors. look runs again and again and ends the program by raising."""
+
+    def check_output() -> None:
+        if os.fstat(output.fileno()).st_size > OUTPUT_LENGTH:
+            raise FetchError("unsupported_file", "the file's tags are too large")
+
     tail: deque[str] = deque(maxlen=ERROR_LINES)
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(
@@ -102,6 +109,7 @@ def _run(
                     break
                 except subprocess.TimeoutExpired:
                     look()
+                    check_output()
                     if time.monotonic() > end:
                         raise FetchError(
                             "convert_failed", f"{command[0]} took longer than {seconds:.0f} s"
@@ -112,6 +120,7 @@ def _run(
                 process.wait()
             reader.join(5)
             errors.close()
+        check_output()
         output.seek(0)
         return code, output.read().decode(errors="replace"), list(tail)
 
@@ -153,9 +162,11 @@ def parse_probe(text: str) -> Media:
 
 
 def probe(directory: Path, look: Callable[[], None]) -> Media:
+    # Of the tags the title only, however the file writes it
+    title = "title,TITLE,Title"
     entries = (
-        "format=duration,format_name:format_tags"
-        ":stream=codec_type,codec_name:stream_disposition:stream_tags"
+        f"format=duration,format_name:format_tags={title}"
+        f":stream=codec_type,codec_name:stream_disposition=attached_pic:stream_tags={title}"
     )
     command = [FFPROBE, "-v", "error", "-of", "json", "-show_entries", entries, *INPUT_ARGS]
     code, output, errors = _run(command, directory, PROBE_SECONDS, look)
