@@ -25,7 +25,7 @@ class Config:
     log_level: str
 
 
-def _int(opts: dict, key: str, default: int, low: int, high: int) -> int:
+def _int(opts: dict[str, object], key: str, default: int, low: int, high: int) -> int:
     value = opts.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise ConfigError(f"{key} must be a whole number from {low} to {high}")

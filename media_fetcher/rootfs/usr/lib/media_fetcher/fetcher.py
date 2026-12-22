@@ -9,6 +9,7 @@ clean_message() into the first line without that prefix.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 import ipaddress
 import logging
@@ -18,14 +19,23 @@ import shutil
 import socket
 import subprocess
 import threading
-from typing import Protocol
+from typing import Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 
-import yt_dlp
-from yt_dlp.downloader.external import FFmpegFD
-import yt_dlp.postprocessor
-from yt_dlp.postprocessor import FFmpegPostProcessor
-from yt_dlp.utils import DownloadCancelled, DownloadError
+from .ytdlp import (
+    FFMPEG_DOWNLOAD,
+    FFMPEG_KEYS,
+    VERSION,
+    YOUTUBE_DL,
+    DownloadCancelled,
+    DownloadError,
+    Info,
+    Options,
+    YoutubeDL,
+    YoutubeDLClass,
+    ffmpeg_version,
+    replace_ffmpeg_download,
+)
 
 LOGGER = logging.getLogger("media_fetcher.yt_dlp")
 
@@ -76,17 +86,12 @@ PREFIX = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*(?:\S+:\s+(?!\d))?)?")
 # ffmpeg converts local files only and opens no address a file names. yt-dlp
 # takes input arguments per postprocessor ("<key>+ffmpeg_i"), so every one of
 # its ffmpeg postprocessors gets them
-FFMPEG_KEYS = sorted(
-    cls.pp_key().lower()
-    for cls in vars(yt_dlp.postprocessor).values()
-    if isinstance(cls, type)
-    and issubclass(cls, FFmpegPostProcessor)
-    and cls is not FFmpegPostProcessor
-)
-FFMPEG_INPUT_ARGS = {f"{key}+ffmpeg_i": ["-protocol_whitelist", "file"] for key in FFMPEG_KEYS}
+FFMPEG_INPUT_ARGS: dict[str, list[str]] = {
+    f"{key}+ffmpeg_i": ["-protocol_whitelist", "file"] for key in FFMPEG_KEYS
+}
 
 
-def ffmpeg_args(max_size: int | None) -> dict:
+def ffmpeg_args(max_size: int | None) -> dict[str, list[str]]:
     """yt-dlp's postprocessor_args: files only as input, and with a size
     limit no output beyond it. ffmpeg stops writing once a file has passed
     the limit (-fs), so a cut file is larger than the limit and fails the
@@ -113,8 +118,44 @@ class Report(Protocol):
 
     def is_cancelled(self) -> bool: ...
     def set_state(self, state: str) -> None: ...
-    def probed(self, info: dict) -> None: ...
-    def progress(self, done: int, total: int | None) -> None: ...
+    def probed(self, info: Info) -> None: ...
+    def progress(self, done: float, total: float | None) -> None: ...
+
+
+class Summary(TypedDict):
+    """What the API tells about a link (openapi.yaml, Info)."""
+
+    id: str | None
+    title: str | None
+    duration: int | None
+    uploader: str | None
+    extractor: str | None
+    webpage_url: str | None
+    thumbnail: str | None
+    is_live: bool
+
+
+class Versions(TypedDict):
+    """yt-dlp, the JavaScript runtime it found, and ffmpeg (openapi.yaml, Health)."""
+
+    yt_dlp: str
+    js_runtime: str | None
+    ffmpeg: str | None
+
+
+# socket.getaddrinfo's result, as typeshed has it
+type AddrInfo = list[
+    tuple[Literal[socket.AddressFamily.AF_INET], socket.SocketKind, int, str, tuple[str, int]]
+    | tuple[
+        Literal[socket.AddressFamily.AF_INET6],
+        socket.SocketKind,
+        int,
+        str,
+        tuple[str, int, int, int] | tuple[int, bytes],
+    ]
+]
+# How a host is resolved: socket.getaddrinfo(host, None)
+type Resolver = Callable[[str, None], AddrInfo]
 
 
 HOSTNAME = re.compile(r"[\w.\-]+|[0-9A-Fa-f:.]+")
@@ -125,7 +166,7 @@ HOSTNAME = re.compile(r"[\w.\-]+|[0-9A-Fa-f:.]+")
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
-def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+def _address(text: str | int) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """The address to judge: an IPv4 address embedded in IPv6 (mapped or
     NAT64) stands for itself."""
     try:
@@ -140,7 +181,7 @@ def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return ip
 
 
-def private_destination(url: str, resolve=socket.getaddrinfo) -> tuple[str, str] | None:
+def private_destination(url: str, resolve: Resolver = socket.getaddrinfo) -> tuple[str, str] | None:
     """Why the link may not be fetched from, as (code, reason): its address
     part is not a plain host[:port] (user names, backslashes and the like,
     which parsers read differently), its host does not resolve, or it
@@ -180,20 +221,27 @@ _GUARD = threading.local()
 _resolve_unguarded = socket.getaddrinfo
 
 
-def _guarded_getaddrinfo(host, port, *args, **kwargs):
-    found = _resolve_unguarded(host, port, *args, **kwargs)
+def _guarded_getaddrinfo(
+    host: bytes | str | None,
+    port: bytes | str | int | None,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+) -> AddrInfo:
+    found = _resolve_unguarded(host, port, family, type, proto, flags)
     if getattr(_GUARD, "public_only", False):
         for entry in found:
             ip = _address(entry[4][0])
             if ip is not None and not ip.is_global:
-                raise socket.gaierror(socket.EAI_FAIL, f"{host} is at {ip}, not a public address")
+                raise socket.gaierror(socket.EAI_FAIL, f"{host!s} is at {ip}, not a public address")
     return found
 
 
-_ffmpeg_download = FFmpegFD.real_download
+_ffmpeg_download = FFMPEG_DOWNLOAD
 
 
-def _guarded_ffmpeg_download(self, filename, info_dict):
+def _guarded_ffmpeg_download(self: object, filename: str, info_dict: Info) -> bool:
     # yt-dlp hands some HLS streams to ffmpeg halfway (ones it cannot
     # download itself); ffmpeg resolves names on its own, outside the guard
     if getattr(_GUARD, "public_only", False):
@@ -204,12 +252,11 @@ def _guarded_ffmpeg_download(self, filename, info_dict):
 def install_guard() -> None:
     if socket.getaddrinfo is not _guarded_getaddrinfo:
         socket.getaddrinfo = _guarded_getaddrinfo
-    if FFmpegFD.real_download is not _guarded_ffmpeg_download:
-        FFmpegFD.real_download = _guarded_ffmpeg_download
+    replace_ffmpeg_download(_guarded_ffmpeg_download)
 
 
 @contextmanager
-def public_only():
+def public_only() -> Iterator[None]:
     """Within: every name this thread resolves must be public."""
     _GUARD.public_only = True
     try:
@@ -247,7 +294,7 @@ def classify(text: str) -> str:
     return "extract_failed"
 
 
-def base_options(allow_any_site: bool) -> dict:
+def base_options(allow_any_site: bool) -> Options:
     return {
         "logger": YtdlpLog(),
         "quiet": True,
@@ -273,11 +320,11 @@ def base_options(allow_any_site: bool) -> dict:
     }
 
 
-def probe_options(allow_any_site: bool) -> dict:
+def probe_options(allow_any_site: bool) -> Options:
     return {**base_options(allow_any_site), "skip_download": True}
 
 
-def job_options(allow_any_site: bool, kind: str, fmt: str, directory: Path, job_id: str) -> dict:
+def job_options(allow_any_site: bool, kind: str, fmt: str, directory: Path, job_id: str) -> Options:
     opts = base_options(allow_any_site)
     opts["outtmpl"] = {"default": str(directory / f"{job_id}.%(ext)s")}
     if kind == "audio":
@@ -302,24 +349,44 @@ def job_options(allow_any_site: bool, kind: str, fmt: str, directory: Path, job_
     return opts
 
 
-def stream_protocols(info: dict) -> list[str]:
+def _parts(info: Info) -> list[Info]:
+    """The streams yt-dlp picked: every part of a merge, or the one format."""
+    parts = info.get("requested_formats")
+    if isinstance(parts, list) and parts:
+        return [part for part in parts if isinstance(part, dict)]
+    return [info]
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _dict(value: object) -> Info:
+    return value if isinstance(value, dict) else {}
+
+
+def _bytes(value: object) -> float | None:
+    """A byte count of yt-dlp's progress: a whole number, an estimate a float."""
+    return value if isinstance(value, (int, float)) else None
+
+
+def stream_protocols(info: Info) -> list[str]:
     """The protocols of the streams yt-dlp picked: of every part of a merge,
     or of the one format."""
-    parts = info.get("requested_formats") or [info]
-    return [str(part.get("protocol") or "") for part in parts]
+    return [str(part.get("protocol") or "") for part in _parts(info)]
 
 
-def summary(info: dict) -> dict:
+def summary(info: Info) -> Summary:
     """What the API tells about a link."""
     duration = info.get("duration")
     return {
-        "id": info.get("id"),
-        "title": info.get("title"),
+        "id": _text(info.get("id")),
+        "title": _text(info.get("title")),
         "duration": round(duration) if isinstance(duration, (int, float)) else None,
-        "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id"),
-        "extractor": info.get("extractor"),
-        "webpage_url": info.get("webpage_url") or info.get("original_url"),
-        "thumbnail": info.get("thumbnail"),
+        "uploader": _text(info.get("uploader") or info.get("channel") or info.get("uploader_id")),
+        "extractor": _text(info.get("extractor")),
+        "webpage_url": _text(info.get("webpage_url") or info.get("original_url")),
+        "thumbnail": _text(info.get("thumbnail")),
         "is_live": bool(info.get("is_live")),
     }
 
@@ -331,11 +398,11 @@ class Fetcher:
     def __init__(
         self,
         allow_any_site: bool,
-        ydl_class=yt_dlp.YoutubeDL,
-        resolve=socket.getaddrinfo,
+        ydl_class: YoutubeDLClass = YOUTUBE_DL,
+        resolve: Resolver = socket.getaddrinfo,
         *,
         max_size: int | None = None,
-        free_space=None,
+        free_space: Callable[[Path], int] | None = None,
     ) -> None:
         self.allow_any_site = allow_any_site
         self.max_size = max_size  # bytes a job's file may have; None: no limit
@@ -355,12 +422,12 @@ class Fetcher:
         if refused:
             raise FetchError(*refused)
 
-    def info(self, url: str) -> dict:
+    def info(self, url: str) -> Summary:
         self.check(url)
         with self._ydl_class(probe_options(self.allow_any_site)) as ydl, public_only():
             return summary(self._extract(ydl, url))
 
-    def _extract(self, ydl, url: str) -> dict:
+    def _extract(self, ydl: YoutubeDL, url: str) -> Info:
         try:
             info = ydl.extract_info(url, download=False)
         except DownloadCancelled:
@@ -398,8 +465,8 @@ class Fetcher:
         # Why the job stops, when a hook stops it: yt-dlp passes only
         # DownloadCancelled through unchanged
         stopped: list[FetchError] = []
-        finished_bytes = 0  # of the streams already downloaded
-        next_space_check = 0
+        finished_bytes: float = 0  # of the streams already downloaded
+        next_space_check: float = 0
 
         def stop(code: str, message: str) -> None:
             stopped.append(FetchError(code, message))
@@ -409,7 +476,7 @@ class Fetcher:
             if report.is_cancelled():
                 raise DownloadCancelled("cancelled")
 
-        def check_size(done: int, total: int | None) -> None:
+        def check_size(done: float, total: float | None) -> None:
             nonlocal next_space_check
             if self.max_size is not None and max(done, total or 0) + finished_bytes > self.max_size:
                 stop("too_large", f"larger than the limit of {self.max_size // MB} MB")
@@ -418,31 +485,36 @@ class Fetcher:
                 if not self.space_left(directory):
                     stop("insufficient_storage", "the data partition is nearly full")
 
-        def on_progress(status: dict) -> None:
+        def on_progress(status: Options) -> None:
             nonlocal phase, finished_bytes
             check_cancelled()
-            done = status.get("downloaded_bytes") or 0
+            done = _bytes(status.get("downloaded_bytes")) or 0
+            total: float | None
             if status.get("status") == "downloading":
                 if phase != "downloading":
                     phase = "downloading"
                     report.set_state("downloading")
-                total = status.get("total_bytes") or status.get("total_bytes_estimate")
+                total = _bytes(status.get("total_bytes")) or _bytes(
+                    status.get("total_bytes_estimate")
+                )
                 check_size(done, total)
                 report.progress(done, total)
             elif status.get("status") == "finished":
-                total = status.get("total_bytes") or done
+                total = _bytes(status.get("total_bytes")) or done
                 check_size(done or total or 0, total)
                 report.progress(done or total or 0, total)
                 finished_bytes += done or total or 0
 
-        def on_postprocess(status: dict) -> None:
+        def on_postprocess(status: Options) -> None:
             nonlocal phase
             check_cancelled()
             if status.get("status") != "started":
                 return
-            info = status.get("info_dict") or {}
-            for path in info.get("__files_to_merge") or [info.get("filepath")]:
-                if path and not is_media(Path(path)):
+            info = _dict(status.get("info_dict"))
+            merged = info.get("__files_to_merge")
+            paths = merged if isinstance(merged, list) and merged else [info.get("filepath")]
+            for path in paths:
+                if isinstance(path, str) and path and not is_media(Path(path)):
                     stop("convert_failed", "the download is no media file")
             if status.get("postprocessor") in CONVERTERS and phase != "converting":
                 phase = "converting"
@@ -459,14 +531,16 @@ class Fetcher:
             if info.get("is_live"):
                 raise FetchError("live", "live streams cannot be fetched")
             duration = info.get("duration")
-            if max_duration and not isinstance(duration, (int, float)):
-                raise FetchError(
-                    "too_long", f"the site does not tell the length, the limit is {max_duration} s"
-                )
-            if max_duration and duration > max_duration:
-                raise FetchError(
-                    "too_long", f"{int(duration)} s long, the limit is {max_duration} s"
-                )
+            if max_duration:
+                if not isinstance(duration, (int, float)):
+                    raise FetchError(
+                        "too_long",
+                        f"the site does not tell the length, the limit is {max_duration} s",
+                    )
+                if duration > max_duration:
+                    raise FetchError(
+                        "too_long", f"{int(duration)} s long, the limit is {max_duration} s"
+                    )
             size = expected_size(info)
             if self.max_size is not None and size and size > self.max_size:
                 raise FetchError(
@@ -516,11 +590,11 @@ def _free_space(directory: Path) -> int:
     return 0
 
 
-def expected_size(info: dict) -> int | None:
+def expected_size(info: Info) -> int | None:
     """The size the streams yt-dlp picked will have, as far as the site
     tells; None when it does not."""
     total = 0
-    for part in info.get("requested_formats") or [info]:
+    for part in _parts(info):
         size = part.get("filesize") or part.get("filesize_approx")
         if not isinstance(size, (int, float)):
             return None
@@ -557,7 +631,7 @@ def _only_file(directory: Path) -> Path | None:
     return files[0] if len(files) == 1 else None
 
 
-def versions(ydl_class=yt_dlp.YoutubeDL) -> dict:
+def versions(ydl_class: YoutubeDLClass = YOUTUBE_DL) -> Versions:
     """yt-dlp, the JavaScript runtime it found, and ffmpeg; None for a
     missing one."""
     js = None
@@ -572,10 +646,10 @@ def versions(ydl_class=yt_dlp.YoutubeDL) -> dict:
     except Exception:
         js = _deno_version()
     try:
-        ffmpeg = FFmpegPostProcessor.get_versions().get("ffmpeg") or None
+        ffmpeg = ffmpeg_version()
     except Exception:
         ffmpeg = None
-    return {"yt_dlp": yt_dlp.version.__version__, "js_runtime": js, "ffmpeg": ffmpeg}
+    return {"yt_dlp": VERSION, "js_runtime": js, "ffmpeg": ffmpeg}
 
 
 def _deno_version() -> str | None:

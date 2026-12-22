@@ -28,13 +28,15 @@ from pathlib import Path
 import re
 import secrets
 import time
+from typing import TypedDict
 import unicodedata
 from urllib.parse import quote, urlsplit
 
 from aiohttp import web
+from aiohttp.typedefs import Handler
 
-from .fetcher import KINDS, FetchError
-from .jobs import JobManager, NotReady
+from .fetcher import KINDS, Fetcher, FetchError, Versions
+from .jobs import JobManager, JobView, NotReady
 
 PORT = 8099
 API = "/api/v1"
@@ -69,17 +71,38 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+class Settings(TypedDict, total=False):
+    """The options in use, for the page; the token only as whether it is set."""
+
+    trust_home_assistant: bool
+    max_jobs: int
+    keep_minutes: int
+    max_size_mb: int
+    allow_any_site: bool
+    token_set: bool
+
+
+class JobCreated(TypedDict):
+    """The answer to a new job (openapi.yaml, JobCreated)."""
+
+    id: str
+    state: str
+
+
 @dataclass
 class Context:
     manager: JobManager
     token: str  # for clients other than Home Assistant Core; "" when none
-    versions: dict  # yt_dlp, js_runtime, ffmpeg
+    versions: Versions
     version: str  # the app's
     page_peers: frozenset[str]  # who may see the status page: the ingress proxy
     core_peers: frozenset[str]  # who needs no token: Home Assistant Core, or nobody
     slug: str | None = None  # for the link to the app's settings
-    settings: dict = field(default_factory=dict)
+    settings: Settings = field(default_factory=lambda: Settings())
     probes: int = 0  # info requests running now; at most max_jobs
+
+
+CTX = web.AppKey("ctx", Context)
 
 
 def error(status: int, code: str, message: str, **headers: str) -> web.Response:
@@ -89,7 +112,7 @@ def error(status: int, code: str, message: str, **headers: str) -> web.Response:
 
 
 @web.middleware
-async def errors(request: web.Request, handler) -> web.StreamResponse:
+async def errors(request: web.Request, handler: Handler) -> web.StreamResponse:
     try:
         return await handler(request)
     except ApiError as err:
@@ -127,11 +150,11 @@ async def security_headers(request: web.Request, response: web.StreamResponse) -
 
 
 @web.middleware
-async def auth(request: web.Request, handler) -> web.StreamResponse:
+async def auth(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Home Assistant Core is known by the connection's own address (never a
     forwarded header); everyone else needs the token from the options."""
     if request.path.startswith(API) and request.path not in (HEALTH, OPENAPI_PATH):
-        ctx: Context = request.app["ctx"]
+        ctx = request.app[CTX]
         if request.remote not in ctx.core_peers and not bearer_ok(request, ctx.token):
             message = (
                 "a valid bearer token is required"
@@ -145,7 +168,7 @@ async def auth(request: web.Request, handler) -> web.StreamResponse:
 
 
 # --- requests --------------------------------------------------------------------------------
-async def json_body(request: web.Request) -> dict:
+async def json_body(request: web.Request) -> dict[str, object]:
     if request.content_length and request.content_length > BODY_LENGTH:
         raise ApiError(413, "too_large", "the request body is too large")
     try:
@@ -157,7 +180,7 @@ async def json_body(request: web.Request) -> dict:
     return data
 
 
-def valid_url(value) -> str:
+def valid_url(value: object) -> str:
     if not isinstance(value, str) or not value or len(value) > URL_LENGTH or CONTROL.search(value):
         raise ApiError(400, "invalid_url", "url must be an http or https address")
     try:
@@ -170,7 +193,7 @@ def valid_url(value) -> str:
     return value
 
 
-def job_request(data: dict) -> tuple[str, str, str, int | None]:
+def job_request(data: dict[str, object]) -> tuple[str, str, str, int | None]:
     url = valid_url(data.get("url"))
     kind = data.get("kind")
     if kind not in KINDS:
@@ -192,7 +215,7 @@ def job_request(data: dict) -> tuple[str, str, str, int | None]:
 
 # --- handlers --------------------------------------------------------------------------------
 async def health(request: web.Request) -> web.Response:
-    ctx: Context = request.app["ctx"]
+    ctx = request.app[CTX]
     return web.json_response({"ok": True, "version": ctx.version, **ctx.versions})
 
 
@@ -201,7 +224,7 @@ def refused(err: FetchError) -> ApiError:
 
 
 async def info(request: web.Request) -> web.Response:
-    ctx: Context = request.app["ctx"]
+    ctx = request.app[CTX]
     url = valid_url((await json_body(request)).get("url"))
     # A probe can take minutes on a slow site: refuse more than max_jobs at a
     # time instead of queueing them
@@ -220,7 +243,7 @@ async def info(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
-def admit(fetcher, url: str, directory: Path) -> None:
+def admit(fetcher: Fetcher, url: str, directory: Path) -> None:
     """Whether a job may start: a public link and room on the partition.
     Blocking (it resolves the host): call it from a thread."""
     fetcher.check(url)
@@ -228,8 +251,8 @@ def admit(fetcher, url: str, directory: Path) -> None:
         raise FetchError("insufficient_storage", "less than 1 GiB is free on the data partition")
 
 
-async def start_job(request: web.Request) -> dict:
-    ctx: Context = request.app["ctx"]
+async def start_job(request: web.Request) -> JobCreated:
+    ctx = request.app[CTX]
     url, kind, fmt, max_duration = job_request(await json_body(request))
     try:
         # In the default executor, never behind the probes of the info endpoint
@@ -247,11 +270,11 @@ async def create_job(request: web.Request) -> web.Response:
 
 
 async def list_jobs(request: web.Request) -> web.Response:
-    return web.json_response(request.app["ctx"].manager.snapshots())
+    return web.json_response(request.app[CTX].manager.snapshots())
 
 
 async def get_job(request: web.Request) -> web.Response:
-    job = request.app["ctx"].manager.snapshot(request.match_info["id"])
+    job = request.app[CTX].manager.snapshot(request.match_info["id"])
     if job is None:
         raise ApiError(404, "not_found", "no such job")
     return web.json_response(job)
@@ -260,7 +283,7 @@ async def get_job(request: web.Request) -> web.Response:
 def file_response(request: web.Request, by_title: bool = False) -> web.StreamResponse:
     """The file of a done job, named after its id, or after its title for
     the page's download link."""
-    manager: JobManager = request.app["ctx"].manager
+    manager = request.app[CTX].manager
     job_id = request.match_info["id"]
     try:
         found = manager.file(job_id)
@@ -273,8 +296,8 @@ def file_response(request: web.Request, by_title: bool = False) -> web.StreamRes
         raise ApiError(404, "not_found", "the file is gone")
     title = None
     if by_title:
-        job = manager.snapshot(job_id) or {}
-        title = FILENAME.sub(" ", job.get("title") or "").strip()[:80].strip(" .")
+        job = manager.snapshot(job_id)
+        title = FILENAME.sub(" ", (job and job["title"]) or "").strip()[:80].strip(" .")
     return web.FileResponse(
         path,
         headers={
@@ -311,14 +334,14 @@ async def openapi(request: web.Request) -> web.StreamResponse:
 
 async def delete_job(request: web.Request) -> web.Response:
     # Deleting a large file takes a while; the API keeps answering
-    if not await asyncio.to_thread(request.app["ctx"].manager.delete, request.match_info["id"]):
+    if not await asyncio.to_thread(request.app[CTX].manager.delete, request.match_info["id"]):
         raise ApiError(404, "not_found", "no such job")
     return web.Response(status=204)
 
 
 # --- the page's own endpoints: the ingress session is the lock ----------------------------------
 def page_only(request: web.Request, writing: bool = False) -> None:
-    if request.remote not in request.app["ctx"].page_peers:
+    if request.remote not in request.app[CTX].page_peers:
         raise ApiError(403, "forbidden", "only through Home Assistant")
     if writing and not request.headers.get(PAGE_HEADER):
         raise ApiError(400, "bad_request", f"the page sends {PAGE_HEADER}")
@@ -530,8 +553,54 @@ def page_script() -> str:
     return HA_LANG_JS.read_text() + HA_FRAME_JS.read_text() + SCRIPT
 
 
+class Text(TypedDict):
+    """The page's texts in one language."""
+
+    menu: str
+    as_of: str
+    refresh: str
+    settings: str
+    options: str
+    fetch: str
+    jobs: str
+    service: str
+    link: str
+    format: str
+    keep: str
+    hint: str
+    starting: str
+    started: str
+    failed: str
+    no_jobs: str
+    state: str
+    title: str
+    kind: str
+    result: str
+    of: str
+    download: str
+    cancel: str
+    remove: str
+    not_probed: str
+    runtime: str
+    none: str
+    api_definition: str
+    api_token: str
+    token_others: str
+    token_all: str
+    token_ha_only: str
+    token_nobody: str
+    trust: str
+    yes: str
+    no: str
+    max_jobs: str
+    keep_minutes: str
+    max_size: str
+    any_site: str
+    states: dict[str, str]
+
+
 # The page's texts; German for Home Assistant in German, else English
-TEXT = {
+TEXT: dict[str, Text] = {
     "en": {
         "menu": "Menu",
         "as_of": "As of",
@@ -655,7 +724,7 @@ def lang_of(cookie: str | None, accept: str | None = None) -> str:
     return "en"
 
 
-def _size(n: int | None) -> str:
+def _size(n: float | None) -> str:
     if n is None:
         return "–"
     for unit in ("B", "kB", "MB", "GB"):
@@ -679,7 +748,7 @@ def _kv(rows: list[tuple[str, str]]) -> str:
     )
 
 
-def _job_row(job: dict, base: str, t: dict) -> str:
+def _job_row(job: JobView, base: str, t: Text) -> str:
     state = job["state"]
     cls = STATE_CLASS.get(state, "busy")
     detail = ""
@@ -718,7 +787,7 @@ def _job_row(job: dict, base: str, t: dict) -> str:
     )
 
 
-def _form(t: dict) -> str:
+def _form(t: Text) -> str:
     options = "".join(
         f'<optgroup label="{label}">'
         + "".join(
@@ -782,7 +851,7 @@ def header_actions(slug: str | None, now: float, lang: str = "en") -> str:
 
 def render(
     ctx: Context,
-    jobs: list[dict],
+    jobs: list[JobView],
     base: str = "",
     nonce: str = "",
     now: float | None = None,
@@ -858,7 +927,7 @@ def ingress_base(request: web.Request) -> str:
 
 
 async def status_page(request: web.Request) -> web.Response:
-    ctx: Context = request.app["ctx"]
+    ctx = request.app[CTX]
     if request.remote not in ctx.page_peers:
         return web.Response(status=403, text="only through Home Assistant")
     nonce = secrets.token_urlsafe(16)
@@ -871,7 +940,7 @@ async def status_page(request: web.Request) -> web.Response:
 
 
 async def icon_file(request: web.Request) -> web.Response:
-    if request.remote not in request.app["ctx"].page_peers:
+    if request.remote not in request.app[CTX].page_peers:
         return web.Response(status=403, text="only through Home Assistant")
     if APP_ICON is None:
         return web.Response(status=404, text="not found")
@@ -884,16 +953,16 @@ async def icon_file(request: web.Request) -> web.Response:
 def create_app(
     manager: JobManager,
     token: str,
-    versions: dict,
+    versions: Versions,
     version: str,
     page_peers: frozenset[str] = frozenset({INGRESS_PEER}),
     core_peers: frozenset[str] = frozenset({CORE_PEER}),
     slug: str | None = None,
-    settings: dict | None = None,
+    settings: Settings | None = None,
 ) -> web.Application:
     app = web.Application(middlewares=[errors, auth], client_max_size=BODY_LENGTH)
     app.on_response_prepare.append(security_headers)
-    app["ctx"] = Context(
+    app[CTX] = Context(
         manager, token, versions, version, page_peers, core_peers, slug, settings or {}
     )
     app.router.add_get(HEALTH, health)

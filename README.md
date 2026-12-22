@@ -62,7 +62,7 @@ uv venv -p 3.14 .venv-314 && uv pip install -p .venv-314 --require-hashes -r med
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs what CI runs: changelog, shellcheck, the links of the README and the documents, ruff, the tests with coverage on both Pythons (the images among them: PNG without metadata, every screenshot shown) and, with Docker, the image build with its start checks; on top the Page check, which is not part of CI (`--no-image` skips the image and the Page check). The app linter and the AppArmor test (`tests/apparmor.sh`, which needs a kernel with AppArmor) run in CI only. Run `scripts/check.sh` before a release that changes the page.
+`scripts/check.sh` runs what CI runs: changelog, shellcheck, the links of the README and the documents, ruff, strict typing (mypy, `mypy.ini`, over the app's own code with the image's packages under Python 3.13), the tests with coverage on both Pythons (the images among them: PNG without metadata, every screenshot shown) and, with Docker, the image build with its start checks; on top the Page check, which is not part of CI (`--no-image` skips the image and the Page check). The app linter and the AppArmor test (`tests/apparmor.sh`, which needs a kernel with AppArmor) run in CI only. Run `scripts/check.sh` before a release that changes the page.
 
 The packages are pinned with hashes; after changing `media_fetcher/requirements.in`:
 

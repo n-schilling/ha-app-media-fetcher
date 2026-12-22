@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import os
 from pathlib import Path
@@ -10,12 +11,13 @@ import signal
 import socket
 import sys
 import time
+from typing import NoReturn
 
 from aiohttp import web
 
 from . import config as cfg_module
 from .api import CORE_PEER, PORT, create_app
-from .fetcher import MB, Fetcher, versions
+from .fetcher import MB, Fetcher, Versions, versions
 from .jobs import JobManager
 
 LOGGER = logging.getLogger("media_fetcher")
@@ -62,7 +64,7 @@ def access_line(cfg: cfg_module.Config) -> str:
     )
 
 
-async def serve(cfg: cfg_module.Config, manager: JobManager, found: dict, version: str) -> None:
+async def serve(cfg: cfg_module.Config, manager: JobManager, found: Versions, version: str) -> None:
     host = hostname()
     app = create_app(
         manager,
@@ -136,7 +138,9 @@ def main() -> None:
     finish(manager)
 
 
-def finish(manager: JobManager, grace: float = GRACE, exit_now=os._exit) -> None:
+def finish(
+    manager: JobManager, grace: float = GRACE, exit_now: Callable[[int], NoReturn] = os._exit
+) -> None:
     """Ends the process once the job threads have stopped, or after grace
     seconds anyway: Python would otherwise wait for every thread, and a
     conversion or a probe can run for minutes."""

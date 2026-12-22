@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
 # passed here: the changelog check, shellcheck, the links of the README and
-# the documents, ruff, the tests with their
+# the documents, ruff, strict typing (mypy, mypy.ini: the app's own code, with
+# the packages of the image under its Python 3.13), the tests with their
 # coverage threshold under Python 3.13 (the image's) and 3.14, the image
 # build with its start checks, and the Page check (scripts/screenshots.py:
 # the image with made-up jobs behind a stand-in for the ingress proxy, in a
@@ -31,6 +32,7 @@ tool() { # tool <venv> <name>: the one in the virtual environment, else the one 
 }
 
 PYTEST=$(tool .venv pytest) || exit 2
+MYPY=$(tool .venv mypy) || exit 2
 PYTHON=$(tool .venv python3) || exit 2
 
 failed=()
@@ -73,6 +75,7 @@ scripts=(.github/scripts/*.sh media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetche
 run "Shell scripts" .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning "${scripts[@]}"
 run "Ruff check" .github/scripts/pinned.sh ruff check .
 run "Ruff format" .github/scripts/pinned.sh ruff format --check .
+run "Strict typing" "$MYPY"
 run "Tests (Python 3.13)" "$PYTEST" -q -p no:cacheprovider \
     --cov=media_fetcher --cov-report=term-missing:skip-covered --cov-fail-under=95
 if [[ -x .venv-314/bin/pytest ]]; then

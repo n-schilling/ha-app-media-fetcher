@@ -9,6 +9,7 @@ clears the root.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 import logging
@@ -17,10 +18,10 @@ import secrets
 import shutil
 import threading
 import time
-
-from yt_dlp.utils import DownloadCancelled
+from typing import TypedDict
 
 from .fetcher import Fetcher, FetchError, clean_message
+from .ytdlp import DownloadCancelled, Info
 
 LOGGER = logging.getLogger("media_fetcher.jobs")
 
@@ -46,8 +47,37 @@ def content_type(path: Path) -> str:
     return CONTENT_TYPES.get(path.suffix.lstrip(".").lower(), "application/octet-stream")
 
 
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def iso(ts: float | None) -> str | None:
-    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else None
+    return _iso(ts) if ts else None
+
+
+class JobError(TypedDict):
+    code: str
+    message: str
+
+
+class JobView(TypedDict):
+    """A job as the API shows it (openapi.yaml, Job)."""
+
+    id: str
+    state: str
+    url: str
+    kind: str
+    format: str
+    title: str | None
+    duration: int | None
+    done_bytes: int
+    total_bytes: int | None
+    filename: str | None
+    size: int | None
+    content_type: str | None
+    error: JobError | None
+    created: str
+    finished: str | None
 
 
 class NotReady(Exception):
@@ -85,7 +115,7 @@ class Job:
         self.filename: str | None = None
         self.size: int | None = None
         self.content_type: str | None = None
-        self.error: dict | None = None
+        self.error: JobError | None = None
         self.finished: float | None = None
         self.cancel = threading.Event()
         self.settled = False  # the thread is through with it
@@ -100,18 +130,19 @@ class Job:
             if self.state in ACTIVE:
                 self.state = state
 
-    def probed(self, info: dict) -> None:
+    def probed(self, info: Info) -> None:
         duration = info.get("duration")
+        title = info.get("title")
         with self._lock:
-            self.title = info.get("title")
+            self.title = title if isinstance(title, str) else None
             self.duration = round(duration) if isinstance(duration, (int, float)) else None
 
-    def progress(self, done: int, total: int | None) -> None:
+    def progress(self, done: float, total: float | None) -> None:
         with self._lock:
             self.done_bytes = int(done)
             self.total_bytes = int(total) if total else None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> JobView:
         return {
             "id": self.id,
             "state": self.state,
@@ -126,14 +157,19 @@ class Job:
             "size": self.size,
             "content_type": self.content_type,
             "error": self.error,
-            "created": iso(self.created),
+            "created": _iso(self.created),
             "finished": iso(self.finished),
         }
 
 
 class JobManager:
     def __init__(
-        self, fetcher: Fetcher, root: Path, max_jobs: int, keep: float, clock=time.time
+        self,
+        fetcher: Fetcher,
+        root: Path,
+        max_jobs: int,
+        keep: float,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.fetcher = fetcher
         self.root = root
@@ -173,12 +209,12 @@ class JobManager:
         self._pool.submit(self._run, job)
         return job
 
-    def snapshot(self, job_id: str) -> dict | None:
+    def snapshot(self, job_id: str) -> JobView | None:
         with self._lock:
             job = self._jobs.get(job_id)
             return job.to_dict() if job else None
 
-    def snapshots(self) -> list[dict]:
+    def snapshots(self) -> list[JobView]:
         with self._lock:
             return [job.to_dict() for job in sorted(self._jobs.values(), key=lambda j: j.created)]
 

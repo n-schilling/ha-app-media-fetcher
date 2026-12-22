@@ -67,6 +67,10 @@ jobs:
         run: |
           .venv-python3.14/bin/ruff check .
           .venv-python3.14/bin/ruff format --check .
+      - name: Strict typing
+        # mypy.ini: the app's own code, with the packages of the image
+        # (media_fetcher/requirements.txt) under its Python
+        run: .venv-python3.13/bin/mypy
       - name: Test (Python 3.13, the image's)
         run: .venv-python3.13/bin/pytest -v --cov=media_fetcher --cov-report=term-missing --cov-fail-under=95
       - name: Test (Python 3.14)
