@@ -42,8 +42,16 @@ def test_the_process_ends_after_the_grace_time_anyway(caplog):
 
 def options(**changes):
     from media_fetcher.config import Config
-    base = dict(token="", trust_home_assistant=True, max_jobs=2, keep_minutes=60, max_size_mb=2000,
-                allow_any_site=False, log_level="INFO")
+
+    base = dict(
+        token="",
+        trust_home_assistant=True,
+        max_jobs=2,
+        keep_minutes=60,
+        max_size_mb=2000,
+        allow_any_site=False,
+        log_level="INFO",
+    )
     return Config(**(base | changes))
 
 
@@ -55,7 +63,9 @@ def test_only_a_trusted_home_assistant_passes_without_the_token():
 def test_the_log_says_who_gets_in():
     assert "not let in" in main.access_line(options())
     assert "other clients take the token" in main.access_line(options(token="t"))
-    assert "Home Assistant included" in main.access_line(options(token="t", trust_home_assistant=False))
+    assert "Home Assistant included" in main.access_line(
+        options(token="t", trust_home_assistant=False)
+    )
     assert "nobody is let in" in main.access_line(options(trust_home_assistant=False))
 
 
@@ -146,8 +156,14 @@ async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog):
             # Home Assistant's address is not trusted either; the settings
             # link uses the app's slug, the page shows the options in use
             assert built["core_peers"] == frozenset() and built["slug"] == "a0d7b954_media_fetcher"
-            assert built["settings"] == {"trust_home_assistant": False, "max_jobs": 2, "keep_minutes": 60,
-                                         "max_size_mb": 2000, "allow_any_site": False, "token_set": True}
+            assert built["settings"] == {
+                "trust_home_assistant": False,
+                "max_jobs": 2,
+                "keep_minutes": 60,
+                "max_size_mb": 2000,
+                "allow_any_site": False,
+                "token_set": True,
+            }
             # The token from the options guards the API; Home Assistant is not trusted
             async with session.get(f"{base}/jobs") as resp:
                 assert resp.status == 401
@@ -175,10 +191,16 @@ def test_unusable_options_end_the_start_with_the_reason(monkeypatch, caplog):
     assert "max_jobs must be a whole number from 1 to 10" in caplog.text
 
 
-def test_the_start_wires_the_options_into_the_jobs_and_warns_of_missing_tools(monkeypatch, tmp_path, caplog):
-    cfg = options(max_jobs=3, keep_minutes=5, max_size_mb=12, allow_any_site=True, log_level="DEBUG")
+def test_the_start_wires_the_options_into_the_jobs_and_warns_of_missing_tools(
+    monkeypatch, tmp_path, caplog
+):
+    cfg = options(
+        max_jobs=3, keep_minutes=5, max_size_mb=12, allow_any_site=True, log_level="DEBUG"
+    )
     monkeypatch.setattr(main.cfg_module, "load", lambda: cfg)
-    monkeypatch.setattr(main, "versions", lambda: {"yt_dlp": "2026.12.12", "js_runtime": None, "ffmpeg": None})
+    monkeypatch.setattr(
+        main, "versions", lambda: {"yt_dlp": "2026.12.12", "js_runtime": None, "ffmpeg": None}
+    )
     monkeypatch.setattr(main, "JOBS", tmp_path / "jobs")
     monkeypatch.setenv("APP_VERSION", "0.7.3")
     seen = {}
@@ -203,8 +225,11 @@ def test_the_start_wires_the_options_into_the_jobs_and_warns_of_missing_tools(mo
 
 def test_a_complete_install_starts_without_warnings(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(main.cfg_module, "load", lambda: options())
-    monkeypatch.setattr(main, "versions",
-                        lambda: {"yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5"})
+    monkeypatch.setattr(
+        main,
+        "versions",
+        lambda: {"yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5"},
+    )
     monkeypatch.setattr(main, "JOBS", tmp_path / "jobs")
 
     async def serve(*args):

@@ -2,28 +2,36 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 from yt_dlp.utils import DownloadError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "media_fetcher/rootfs/usr/lib"))
 
-from media_fetcher.api import create_app  # noqa: E402
-from media_fetcher.fetcher import Fetcher  # noqa: E402
-from media_fetcher.jobs import JobManager  # noqa: E402
+from media_fetcher.api import create_app
+from media_fetcher.fetcher import Fetcher
+from media_fetcher.jobs import JobManager
 
 TOKEN = "test-token-0123456789"
 VERSIONS = {"yt_dlp": "2026.10.26", "js_runtime": "deno 2.9.8", "ffmpeg": "7.1.2"}
 VIDEO = {
-    "_type": "video", "id": "abc123", "title": "A talk", "duration": 417.0, "uploader": "Someone",
-    "extractor": "youtube", "webpage_url": "https://www.youtube.com/watch?v=abc123",
-    "thumbnail": "https://i.example.test/abc123.jpg", "ext": "webm", "is_live": False,
+    "_type": "video",
+    "id": "abc123",
+    "title": "A talk",
+    "duration": 417.0,
+    "uploader": "Someone",
+    "extractor": "youtube",
+    "webpage_url": "https://www.youtube.com/watch?v=abc123",
+    "thumbnail": "https://i.example.test/abc123.jpg",
+    "ext": "webm",
+    "is_live": False,
     "formats": [{"format_id": "251", "ext": "webm", "acodec": "opus", "vcodec": "none"}],
-    "protocol": "https", "requested_formats": None,
+    "protocol": "https",
+    "requested_formats": None,
 }
 
 
@@ -32,11 +40,19 @@ class Scenario:
     the download it plays (two progress events, a file, a converter) and the
     gate at which it waits, so a test can cancel or fill the job slots."""
 
-    def __init__(self, info: dict | None = None, extract_error: str | None = None,
-                 download_error: str | None = None, convert_error: str | None = None,
-                 size: int = 1000, ext: str = "m4a", converter: str | None = "ExtractAudio",
-                 gate: threading.Event | None = None, content: bytes | None = None,
-                 converted_size: int | None = None) -> None:
+    def __init__(
+        self,
+        info: dict | None = None,
+        extract_error: str | None = None,
+        download_error: str | None = None,
+        convert_error: str | None = None,
+        size: int = 1000,
+        ext: str = "m4a",
+        converter: str | None = "ExtractAudio",
+        gate: threading.Event | None = None,
+        content: bytes | None = None,
+        converted_size: int | None = None,
+    ) -> None:
         self.info = dict(VIDEO) if info is None else info
         self.extract_error = extract_error
         self.download_error = download_error
@@ -47,7 +63,9 @@ class Scenario:
         self.gate = gate
         # What the download writes: binary, like a media file, unless a test
         # hands in text
-        self.content = content if content is not None else (b"\x00\x00\x00\x18ftyp" + b"\x01" * size)[:size]
+        self.content = (
+            content if content is not None else (b"\x00\x00\x00\x18ftyp" + b"\x01" * size)[:size]
+        )
         self.converted_size = converted_size
         self.instances: list[FakeYoutubeDL] = []
         self.extracted: list[str] = []
@@ -103,7 +121,13 @@ class FakeYoutubeDL:
         final = tmp
         if s.converter:
             for hook in pp_hooks:
-                hook({"status": "started", "postprocessor": s.converter, "info_dict": {**info, "filepath": str(tmp)}})
+                hook(
+                    {
+                        "status": "started",
+                        "postprocessor": s.converter,
+                        "info_dict": {**info, "filepath": str(tmp)},
+                    }
+                )
             if s.convert_error:
                 raise DownloadError(f"ERROR: Postprocessing: {s.convert_error}")
             final = tmp.with_suffix(f".{s.ext}")
@@ -148,16 +172,28 @@ def clock():
     return Clock()
 
 
-ADDRESSES = {"www.youtube.com": "142.250.74.206", "x.test": "93.184.216.34", "nas.lan": "192.168.1.20",
-             "localhost": "127.0.0.1", "supervisor": "172.30.32.2", "v6.test": "2606:2800:220:1:248:1893:25c8:1946",
-             "mapped.test": "::ffff:10.0.0.9", "example.com": "93.184.216.34"}
+ADDRESSES = {
+    "www.youtube.com": "142.250.74.206",
+    "x.test": "93.184.216.34",
+    "nas.lan": "192.168.1.20",
+    "localhost": "127.0.0.1",
+    "supervisor": "172.30.32.2",
+    "v6.test": "2606:2800:220:1:248:1893:25c8:1946",
+    "mapped.test": "::ffff:10.0.0.9",
+    "example.com": "93.184.216.34",
+}
 
 
 def resolve(hostname, port):
     """Stands in for socket.getaddrinfo with a fixed address book."""
     import socket
+
     try:
-        address = ADDRESSES[hostname] if hostname in ADDRESSES else str(__import__("ipaddress").ip_address(hostname))
+        address = (
+            ADDRESSES[hostname]
+            if hostname in ADDRESSES
+            else str(__import__("ipaddress").ip_address(hostname))
+        )
     except ValueError:
         raise socket.gaierror(f"{hostname} unknown") from None
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
@@ -179,9 +215,15 @@ def manager(tmp_path, fetcher, clock):
 
 @pytest.fixture
 def app(manager):
-    return create_app(manager, TOKEN, VERSIONS, "0.2.0", page_peers=frozenset({"127.0.0.1"}),
-                      slug="local_media_fetcher", settings={"max_jobs": 2, "keep_minutes": 60,
-                                                            "allow_any_site": False, "token_set": True})
+    return create_app(
+        manager,
+        TOKEN,
+        VERSIONS,
+        "0.2.0",
+        page_peers=frozenset({"127.0.0.1"}),
+        slug="local_media_fetcher",
+        settings={"max_jobs": 2, "keep_minutes": 60, "allow_any_site": False, "token_set": True},
+    )
 
 
 @pytest.fixture

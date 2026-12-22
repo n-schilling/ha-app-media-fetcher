@@ -9,14 +9,14 @@ clears the root.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 import logging
+from pathlib import Path
 import secrets
 import shutil
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
-from pathlib import Path
 
 from yt_dlp.utils import DownloadCancelled
 
@@ -26,9 +26,17 @@ LOGGER = logging.getLogger("media_fetcher.jobs")
 
 ACTIVE = frozenset({"queued", "probing", "downloading", "converting"})
 CONTENT_TYPES = {
-    "m4a": "audio/mp4", "mp3": "audio/mpeg", "opus": "audio/ogg", "ogg": "audio/ogg", "flac": "audio/flac",
-    "wav": "audio/wav", "aac": "audio/aac", "mp4": "video/mp4", "mkv": "video/x-matroska",
-    "webm": "video/webm", "mov": "video/quicktime",
+    "m4a": "audio/mp4",
+    "mp3": "audio/mpeg",
+    "opus": "audio/ogg",
+    "ogg": "audio/ogg",
+    "flac": "audio/flac",
+    "wav": "audio/wav",
+    "aac": "audio/aac",
+    "mp4": "video/mp4",
+    "mkv": "video/x-matroska",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
 }
 
 
@@ -51,8 +59,17 @@ class Job:
     report methods take themselves (the fetcher calls them from the job's
     thread)."""
 
-    def __init__(self, job_id: str, url: str, kind: str, fmt: str, max_duration: int | None,
-                 directory: Path, created: float, lock: threading.Lock) -> None:
+    def __init__(
+        self,
+        job_id: str,
+        url: str,
+        kind: str,
+        fmt: str,
+        max_duration: int | None,
+        directory: Path,
+        created: float,
+        lock: threading.Lock,
+    ) -> None:
         self.id = job_id
         self.url = url
         self.kind = kind
@@ -71,7 +88,7 @@ class Job:
         self.error: dict | None = None
         self.finished: float | None = None
         self.cancel = threading.Event()
-        self.settled = False          # the thread is through with it
+        self.settled = False  # the thread is through with it
         self._lock = lock
 
     # --- what the fetcher reports ---------------------------------------
@@ -87,7 +104,7 @@ class Job:
         duration = info.get("duration")
         with self._lock:
             self.title = info.get("title")
-            self.duration = int(round(duration)) if isinstance(duration, (int, float)) else None
+            self.duration = round(duration) if isinstance(duration, (int, float)) else None
 
     def progress(self, done: int, total: int | None) -> None:
         with self._lock:
@@ -96,20 +113,32 @@ class Job:
 
     def to_dict(self) -> dict:
         return {
-            "id": self.id, "state": self.state, "url": self.url, "kind": self.kind, "format": self.format,
-            "title": self.title, "duration": self.duration, "done_bytes": self.done_bytes,
-            "total_bytes": self.total_bytes, "filename": self.filename, "size": self.size,
-            "content_type": self.content_type, "error": self.error,
-            "created": iso(self.created), "finished": iso(self.finished),
+            "id": self.id,
+            "state": self.state,
+            "url": self.url,
+            "kind": self.kind,
+            "format": self.format,
+            "title": self.title,
+            "duration": self.duration,
+            "done_bytes": self.done_bytes,
+            "total_bytes": self.total_bytes,
+            "filename": self.filename,
+            "size": self.size,
+            "content_type": self.content_type,
+            "error": self.error,
+            "created": iso(self.created),
+            "finished": iso(self.finished),
         }
 
 
 class JobManager:
-    def __init__(self, fetcher: Fetcher, root: Path, max_jobs: int, keep: float, clock=time.time) -> None:
+    def __init__(
+        self, fetcher: Fetcher, root: Path, max_jobs: int, keep: float, clock=time.time
+    ) -> None:
         self.fetcher = fetcher
         self.root = root
         self.max_jobs = max_jobs
-        self.keep = keep                  # seconds a finished job stays
+        self.keep = keep  # seconds a finished job stays
         self._clock = clock
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
@@ -135,7 +164,9 @@ class JobManager:
             if sum(1 for job in self._jobs.values() if not job.settled) >= self.max_jobs:
                 return None
             job_id = secrets.token_hex(8)
-            job = Job(job_id, url, kind, fmt, max_duration, self.root / job_id, self._clock(), self._lock)
+            job = Job(
+                job_id, url, kind, fmt, max_duration, self.root / job_id, self._clock(), self._lock
+            )
             self._jobs[job_id] = job
         LOGGER.info("Job %s: %s as %s", job_id, kind, fmt)
         LOGGER.debug("Job %s: %s", job_id, url)
@@ -160,7 +191,11 @@ class JobManager:
                 return None
             if job.state != "done" or not job.filename:
                 raise NotReady(job.state)
-            return job.directory / job.filename, job.content_type or "application/octet-stream", job.filename
+            return (
+                job.directory / job.filename,
+                job.content_type or "application/octet-stream",
+                job.filename,
+            )
 
     def delete(self, job_id: str) -> bool:
         """Cancels a running job (its thread cleans up) or removes a finished
@@ -191,8 +226,11 @@ class JobManager:
         """Removes finished jobs older than keep; returns how many."""
         now = self._clock()
         with self._lock:
-            gone = [job for job in self._jobs.values()
-                    if job.settled and job.finished is not None and now - job.finished >= self.keep]
+            gone = [
+                job
+                for job in self._jobs.values()
+                if job.settled and job.finished is not None and now - job.finished >= self.keep
+            ]
             for job in gone:
                 del self._jobs[job.id]
         for job in gone:
@@ -223,8 +261,9 @@ class JobManager:
             if job.is_cancelled():
                 raise DownloadCancelled("cancelled")
             job.set_state("probing")
-            path = self.fetcher.download(job.url, job.kind, job.format, job.max_duration,
-                                         job.directory, job.id, job)
+            path = self.fetcher.download(
+                job.url, job.kind, job.format, job.max_duration, job.directory, job.id, job
+            )
             size = path.stat().st_size
             with self._lock:
                 if job.state == "cancelled":
@@ -232,7 +271,13 @@ class JobManager:
                 job.filename, job.size, job.content_type = path.name, size, content_type(path)
                 job.done_bytes, job.total_bytes = size, size
                 job.state, job.finished = "done", self._clock()
-            LOGGER.info("Job %s done: %s, %d bytes, %.0f s", job.id, job.content_type, size, self._clock() - started)
+            LOGGER.info(
+                "Job %s done: %s, %d bytes, %.0f s",
+                job.id,
+                job.content_type,
+                size,
+                self._clock() - started,
+            )
         except DownloadCancelled:
             with self._lock:
                 job.state = "cancelled"
@@ -247,7 +292,10 @@ class JobManager:
             LOGGER.exception("Job %s crashed", job.id)
             with self._lock:
                 job.state, job.finished = "failed", self._clock()
-                job.error = {"code": "download_failed", "message": clean_message(str(err) or type(err).__name__)}
+                job.error = {
+                    "code": "download_failed",
+                    "message": clean_message(str(err) or type(err).__name__),
+                }
         finally:
             with self._lock:
                 self._running -= 1

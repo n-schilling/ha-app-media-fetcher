@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 OPTIONS = Path("/data/options.json")
@@ -16,12 +16,12 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Config:
-    token: str               # the API token; "" when none
+    token: str  # the API token; "" when none
     trust_home_assistant: bool  # Home Assistant Core gets in without the token
-    max_jobs: int            # jobs that run at the same time
-    keep_minutes: int        # minutes a finished job and its file stay
-    max_size_mb: int         # megabytes (10^6 bytes) a job's file may have
-    allow_any_site: bool     # also yt-dlp's generic extractor
+    max_jobs: int  # jobs that run at the same time
+    keep_minutes: int  # minutes a finished job and its file stay
+    max_size_mb: int  # megabytes (10^6 bytes) a job's file may have
+    allow_any_site: bool  # also yt-dlp's generic extractor
     log_level: str
 
 

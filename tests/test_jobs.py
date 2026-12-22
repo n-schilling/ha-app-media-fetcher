@@ -3,8 +3,8 @@
 import threading
 
 import pytest
-from conftest import Scenario, resolve, wait_for, wait_gone
 
+from conftest import Scenario, resolve, wait_for, wait_gone
 from media_fetcher.fetcher import Fetcher
 from media_fetcher.jobs import JobManager, NotReady, content_type, iso
 
@@ -13,12 +13,18 @@ def test_a_job_runs_to_done(manager, scenario):
     job = manager.create("https://x.test/v", "audio", "m4a", None)
     assert job.state in ("queued", "probing", "downloading", "converting", "done")
     done = wait_for(manager, job.id, "done")
-    assert done["filename"] == f"{job.id}.m4a" and done["size"] == 1000 and done["content_type"] == "audio/mp4"
+    assert (
+        done["filename"] == f"{job.id}.m4a"
+        and done["size"] == 1000
+        and done["content_type"] == "audio/mp4"
+    )
     assert done["title"] == "A talk" and done["duration"] == 417 and done["error"] is None
     assert done["done_bytes"] == 1000 and done["total_bytes"] == 1000
     assert done["created"] == "2023-11-14T22:13:20Z" and done["finished"] == done["created"]
     path, kind, name = manager.file(job.id)
-    assert path.read_bytes() == Scenario().content and kind == "audio/mp4" and name == f"{job.id}.m4a"
+    assert (
+        path.read_bytes() == Scenario().content and kind == "audio/mp4" and name == f"{job.id}.m4a"
+    )
     assert manager.snapshots() == [done]
 
 
@@ -32,13 +38,19 @@ def test_too_long_fails_before_the_download(manager, scenario, tmp_path):
 
 
 def test_a_failed_download_keeps_no_files(tmp_path, clock):
-    scenario = Scenario(download_error="ERROR: unable to download video data: HTTP Error 403: Forbidden")
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock)
+    scenario = Scenario(
+        download_error="ERROR: unable to download video data: HTTP Error 403: Forbidden"
+    )
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock
+    )
     manager.start()
     job = manager.create("https://x.test/v", "audio", "m4a", None)
     failed = wait_for(manager, job.id, "failed")
-    assert failed["error"] == {"code": "download_failed",
-                               "message": "unable to download video data: HTTP Error 403: Forbidden"}
+    assert failed["error"] == {
+        "code": "download_failed",
+        "message": "unable to download video data: HTTP Error 403: Forbidden",
+    }
     assert wait_gone(tmp_path / "jobs" / job.id)
     manager.shutdown()
 
@@ -46,7 +58,9 @@ def test_a_failed_download_keeps_no_files(tmp_path, clock):
 def test_cancelling_a_running_job(tmp_path, clock):
     gate = threading.Event()
     scenario = Scenario(gate=gate)
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock)
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock
+    )
     manager.start()
     job = manager.create("https://x.test/v", "audio", "m4a", None)
     wait_for(manager, job.id, "downloading")
@@ -64,7 +78,9 @@ def test_cancelling_a_running_job(tmp_path, clock):
 def test_busy_while_max_jobs_run(tmp_path, clock):
     gate = threading.Event()
     scenario = Scenario(gate=gate)
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 1, 3600, clock)
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 1, 3600, clock
+    )
     manager.start()
     first = manager.create("https://x.test/v", "audio", "m4a", None)
     assert manager.create("https://x.test/w", "audio", "m4a", None) is None
@@ -107,7 +123,9 @@ def test_start_clears_leftovers(tmp_path, fetcher):
 def test_shutdown_cancels_running_jobs(tmp_path, clock):
     gate = threading.Event()
     scenario = Scenario(gate=gate)
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock)
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock
+    )
     manager.start()
     job = manager.create("https://x.test/v", "audio", "m4a", None)
     wait_for(manager, job.id, "downloading")
@@ -129,6 +147,7 @@ def test_deleting_a_job_while_its_thread_finishes_removes_it(tmp_path, clock, mo
     """Between "done" and the end of its thread a job is done but not yet
     settled; a delete then must not be lost."""
     from media_fetcher import jobs
+
     reached, go_on = threading.Event(), threading.Event()
     real = jobs.LOGGER.info
 
@@ -140,7 +159,9 @@ def test_deleting_a_job_while_its_thread_finishes_removes_it(tmp_path, clock, mo
 
     monkeypatch.setattr(jobs.LOGGER, "info", held)
     scenario = Scenario()
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock)
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock
+    )
     manager.start()
     job = manager.create("https://x.test/v", "audio", "m4a", None)
     assert reached.wait(5) and manager.snapshot(job.id)["state"] == "done" and not job.settled
@@ -155,7 +176,9 @@ def test_deleting_a_job_while_its_thread_finishes_removes_it(tmp_path, clock, mo
 def test_running_counts_the_threads(tmp_path, clock):
     gate = threading.Event()
     scenario = Scenario(gate=gate)
-    manager = JobManager(Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock)
+    manager = JobManager(
+        Fetcher(False, scenario.ydl_class(), resolve=resolve), tmp_path / "jobs", 2, 3600, clock
+    )
     manager.start()
     assert manager.running() == 0
     job = manager.create("https://x.test/v", "audio", "m4a", None)

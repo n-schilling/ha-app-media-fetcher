@@ -18,17 +18,17 @@ only, which a form on another site cannot send.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import functools
 import hmac
 import html
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 import time
 import unicodedata
-from dataclasses import dataclass, field
-from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from aiohttp import web
@@ -41,18 +41,23 @@ API = "/api/v1"
 HEALTH = f"{API}/health"
 OPENAPI = Path(__file__).with_name("openapi.yaml")
 OPENAPI_PATH = f"{API}/openapi.yaml"
-INGRESS_PEER = "172.30.32.2"       # the Supervisor's ingress proxy
-CORE_PEER = "172.30.32.1"          # Home Assistant Core: the host's side of the app network
+INGRESS_PEER = "172.30.32.2"  # the Supervisor's ingress proxy
+CORE_PEER = "172.30.32.1"  # Home Assistant Core: the host's side of the app network
 INGRESS_HEADER = "X-Forwarded-Prefix"  # the ingress path prefix for the page's links
-PAGE_HEADER = "X-Requested-With"   # on the page's own POST and DELETE
+PAGE_HEADER = "X-Requested-With"  # on the page's own POST and DELETE
 INGRESS_PATH = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]+/?")
 FILENAME = re.compile(r"[^\w\-. ]+")
 ASCII_FILENAME = re.compile(r"[^A-Za-z0-9\-. ]+")
 URL_LENGTH = 2048
 BODY_LENGTH = 64 * 1024
 DEFAULT_FORMAT = {"audio": "m4a", "video": "mp4"}
-STATUS_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "too_large",
-                415: "unsupported_media_type"}
+STATUS_CODES = {
+    400: "bad_request",
+    404: "not_found",
+    405: "method_not_allowed",
+    413: "too_large",
+    415: "unsupported_media_type",
+}
 # Error codes of a job that mean the request itself is refused, by status
 REFUSED = {"invalid_url": 400, "insufficient_storage": 507}
 CONTROL = re.compile(r"[\x00-\x20\x7f]")
@@ -67,18 +72,20 @@ class ApiError(Exception):
 @dataclass
 class Context:
     manager: JobManager
-    token: str                           # for clients other than Home Assistant Core; "" when none
-    versions: dict                       # yt_dlp, js_runtime, ffmpeg
-    version: str                         # the app's
-    page_peers: frozenset[str]           # who may see the status page: the ingress proxy
-    core_peers: frozenset[str]           # who needs no token: Home Assistant Core, or nobody
-    slug: str | None = None              # for the link to the app's settings
+    token: str  # for clients other than Home Assistant Core; "" when none
+    versions: dict  # yt_dlp, js_runtime, ffmpeg
+    version: str  # the app's
+    page_peers: frozenset[str]  # who may see the status page: the ingress proxy
+    core_peers: frozenset[str]  # who needs no token: Home Assistant Core, or nobody
+    slug: str | None = None  # for the link to the app's settings
     settings: dict = field(default_factory=dict)
-    probes: int = 0                      # info requests running now; at most max_jobs
+    probes: int = 0  # info requests running now; at most max_jobs
 
 
 def error(status: int, code: str, message: str, **headers: str) -> web.Response:
-    return web.json_response({"error": {"code": code, "message": message}}, status=status, headers=headers)
+    return web.json_response(
+        {"error": {"code": code, "message": message}}, status=status, headers=headers
+    )
 
 
 @web.middleware
@@ -96,8 +103,11 @@ async def errors(request: web.Request, handler) -> web.StreamResponse:
 def bearer_ok(request: web.Request, token: str) -> bool:
     scheme, _, value = request.headers.get("Authorization", "").partition(" ")
     # As bytes: compare_digest refuses strings with characters beyond ASCII
-    return (bool(token) and scheme.lower() == "bearer"
-            and hmac.compare_digest(value.strip().encode(), token.encode()))
+    return (
+        bool(token)
+        and scheme.lower() == "bearer"
+        and hmac.compare_digest(value.strip().encode(), token.encode())
+    )
 
 
 # Every answer that brings no policy of its own (JSON, files, the icon, errors)
@@ -123,9 +133,13 @@ async def auth(request: web.Request, handler) -> web.StreamResponse:
     if request.path.startswith(API) and request.path not in (HEALTH, OPENAPI_PATH):
         ctx: Context = request.app["ctx"]
         if request.remote not in ctx.core_peers and not bearer_ok(request, ctx.token):
-            message = ("a valid bearer token is required" if ctx.token
-                       else "no token is set: only Home Assistant may call the API" if ctx.core_peers
-                       else "no token is set and Home Assistant is not trusted: nobody may call the API")
+            message = (
+                "a valid bearer token is required"
+                if ctx.token
+                else "no token is set: only Home Assistant may call the API"
+                if ctx.core_peers
+                else "no token is set and Home Assistant is not trusted: nobody may call the API"
+            )
             return error(401, "unauthorized", message, **{"WWW-Authenticate": "Bearer"})
     return await handler(request)
 
@@ -163,11 +177,16 @@ def job_request(data: dict) -> tuple[str, str, str, int | None]:
         raise ApiError(400, "invalid_request", "kind must be audio or video")
     fmt = data.get("format", DEFAULT_FORMAT[kind])
     if fmt not in KINDS[kind]:
-        raise ApiError(400, "invalid_request", f"format for {kind} must be one of {', '.join(KINDS[kind])}")
+        raise ApiError(
+            400, "invalid_request", f"format for {kind} must be one of {', '.join(KINDS[kind])}"
+        )
     max_duration = data.get("max_duration")
-    if max_duration is not None and (isinstance(max_duration, bool) or not isinstance(max_duration, int)
-                                     or max_duration <= 0):
-        raise ApiError(400, "invalid_request", "max_duration must be a whole number of seconds above 0")
+    if max_duration is not None and (
+        isinstance(max_duration, bool) or not isinstance(max_duration, int) or max_duration <= 0
+    ):
+        raise ApiError(
+            400, "invalid_request", "max_duration must be a whole number of seconds above 0"
+        )
     return url, kind, fmt, max_duration
 
 
@@ -187,7 +206,9 @@ async def info(request: web.Request) -> web.Response:
     # A probe can take minutes on a slow site: refuse more than max_jobs at a
     # time instead of queueing them
     if ctx.probes >= ctx.manager.max_jobs:
-        raise ApiError(429, "busy", f"{ctx.manager.max_jobs} links are being looked at, try again later")
+        raise ApiError(
+            429, "busy", f"{ctx.manager.max_jobs} links are being looked at, try again later"
+        )
     ctx.probes += 1
     try:
         loop = asyncio.get_running_loop()
@@ -254,8 +275,13 @@ def file_response(request: web.Request, by_title: bool = False) -> web.StreamRes
     if by_title:
         job = manager.snapshot(job_id) or {}
         title = FILENAME.sub(" ", job.get("title") or "").strip()[:80].strip(" .")
-    return web.FileResponse(path, headers={"Content-Type": content_type,
-                                           "Content-Disposition": disposition(title, path.suffix, name)})
+    return web.FileResponse(
+        path,
+        headers={
+            "Content-Type": content_type,
+            "Content-Disposition": disposition(title, path.suffix, name),
+        },
+    )
 
 
 def disposition(title: str | None, suffix: str, fallback: str) -> str:
@@ -277,8 +303,10 @@ async def get_file(request: web.Request) -> web.StreamResponse:
 
 
 async def openapi(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(OPENAPI, headers={"Content-Type": "application/yaml; charset=utf-8",
-                                              "Cache-Control": "no-store"})
+    return web.FileResponse(
+        OPENAPI,
+        headers={"Content-Type": "application/yaml; charset=utf-8", "Cache-Control": "no-store"},
+    )
 
 
 async def delete_job(request: web.Request) -> web.Response:
@@ -368,12 +396,31 @@ a.download { font-weight: var(--ha-font-weight-medium); }
 """
 # Takes Home Assistant's theme from the page around the ingress frame (same
 # origin) and swaps in a fresh copy of the page every REFRESH seconds
-THEME_VARS = ("primary-background-color", "secondary-background-color", "card-background-color",
-              "primary-text-color", "secondary-text-color", "disabled-text-color", "text-primary-color",
-              "divider-color", "primary-color", "success-color", "warning-color", "error-color", "info-color",
-              "sidebar-background-color", "sidebar-text-color", "sidebar-icon-color", "app-header-border-bottom",
-              "ha-card-border-radius", "ha-card-border-width", "ha-card-border-color", "ha-card-box-shadow",
-              "ha-font-family-body", "header-height")
+THEME_VARS = (
+    "primary-background-color",
+    "secondary-background-color",
+    "card-background-color",
+    "primary-text-color",
+    "secondary-text-color",
+    "disabled-text-color",
+    "text-primary-color",
+    "divider-color",
+    "primary-color",
+    "success-color",
+    "warning-color",
+    "error-color",
+    "info-color",
+    "sidebar-background-color",
+    "sidebar-text-color",
+    "sidebar-icon-color",
+    "app-header-border-bottom",
+    "ha-card-border-radius",
+    "ha-card-border-width",
+    "ha-card-border-color",
+    "ha-card-box-shadow",
+    "ha-font-family-body",
+    "header-height",
+)
 REFRESH = 10
 # In the head, so the version line stays the last element of the body; the
 # rest waits for the document
@@ -448,21 +495,25 @@ SCRIPT = """(() => {
 TARGETS = (("Audio", "audio", KINDS["audio"]), ("Video", "video", KINDS["video"]))
 # Material Design Icons (Apache 2.0), as Home Assistant draws them
 MENU_ICON = "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z"
-REFRESH_ICON = ("M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,"
-                "16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z")
-SETTINGS_ICON = ("M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 "
-                 "12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 "
-                 "7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 "
-                 "2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 "
-                 "4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 "
-                 "14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 "
-                 "19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,"
-                 "14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 "
-                 "15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 "
-                 "7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,"
-                 "16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,"
-                 "15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 "
-                 "13.12,6.62L12.75,4H11.25Z")
+REFRESH_ICON = (
+    "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,"
+    "16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"
+)
+SETTINGS_ICON = (
+    "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 "
+    "12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 "
+    "7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 "
+    "2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 "
+    "4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 "
+    "14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 "
+    "19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,"
+    "14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 "
+    "15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 "
+    "7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,"
+    "16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,"
+    "15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 "
+    "13.12,6.62L12.75,4H11.25Z"
+)
 STATE_CLASS = {"done": "ok", "failed": "error", "cancelled": "muted", "queued": "muted"}
 
 esc = html.escape
@@ -482,42 +533,106 @@ def page_script() -> str:
 # The page's texts; German for Home Assistant in German, else English
 TEXT = {
     "en": {
-        "menu": "Menu", "as_of": "As of", "refresh": "Refresh", "settings": "Settings", "options": "Options in use",
-        "fetch": "Fetch", "jobs": "Jobs",
-        "service": "Service", "link": "Link", "format": "Format", "keep": " (keep the source format)",
+        "menu": "Menu",
+        "as_of": "As of",
+        "refresh": "Refresh",
+        "settings": "Settings",
+        "options": "Options in use",
+        "fetch": "Fetch",
+        "jobs": "Jobs",
+        "service": "Service",
+        "link": "Link",
+        "format": "Format",
+        "keep": " (keep the source format)",
         "hint": "Paste a link, pick a format, and download the file from the list below when the job is done.",
-        "starting": "Starting …", "started": "Job ID started; the download link appears below when it is done.",
-        "failed": "The request failed: ", "no_jobs": "No jobs.", "state": "State", "title": "Title",
-        "kind": "Kind", "result": "Result", "of": "of", "download": "Download", "cancel": "Cancel",
-        "remove": "Remove", "not_probed": "(not probed yet)", "runtime": "JavaScript runtime", "none": "none",
-        "api_definition": "API definition", "api_token": "API token",
+        "starting": "Starting …",
+        "started": "Job ID started; the download link appears below when it is done.",
+        "failed": "The request failed: ",
+        "no_jobs": "No jobs.",
+        "state": "State",
+        "title": "Title",
+        "kind": "Kind",
+        "result": "Result",
+        "of": "of",
+        "download": "Download",
+        "cancel": "Cancel",
+        "remove": "Remove",
+        "not_probed": "(not probed yet)",
+        "runtime": "JavaScript runtime",
+        "none": "none",
+        "api_definition": "API definition",
+        "api_token": "API token",
         "token_others": "from the options, for clients other than Home Assistant",
-        "token_all": "from the options, for every client", "token_ha_only": "none: Home Assistant only",
-        "token_nobody": "none: nobody gets in", "trust": "Trust Home Assistant", "yes": "yes", "no": "no",
-        "max_jobs": "Concurrent jobs", "keep_minutes": "Keep finished jobs", "max_size": "Largest file",
+        "token_all": "from the options, for every client",
+        "token_ha_only": "none: Home Assistant only",
+        "token_nobody": "none: nobody gets in",
+        "trust": "Trust Home Assistant",
+        "yes": "yes",
+        "no": "no",
+        "max_jobs": "Concurrent jobs",
+        "keep_minutes": "Keep finished jobs",
+        "max_size": "Largest file",
         "any_site": "Allow any site",
-        "states": {"queued": "queued", "probing": "probing", "downloading": "downloading",
-                   "converting": "converting", "done": "done", "failed": "failed", "cancelled": "cancelled"},
+        "states": {
+            "queued": "queued",
+            "probing": "probing",
+            "downloading": "downloading",
+            "converting": "converting",
+            "done": "done",
+            "failed": "failed",
+            "cancelled": "cancelled",
+        },
     },
     "de": {
-        "menu": "Menü", "as_of": "Stand", "refresh": "Aktualisieren", "settings": "Einstellungen", "options": "Aktive Optionen",
+        "menu": "Menü",
+        "as_of": "Stand",
+        "refresh": "Aktualisieren",
+        "settings": "Einstellungen",
+        "options": "Aktive Optionen",
         "fetch": "Abrufen",
-        "jobs": "Aufträge", "service": "Dienst", "link": "Link", "format": "Format",
+        "jobs": "Aufträge",
+        "service": "Dienst",
+        "link": "Link",
+        "format": "Format",
         "keep": " (Format der Quelle behalten)",
         "hint": "Link einfügen, Format wählen und die Datei unten aus der Liste laden, sobald der Auftrag fertig ist.",
         "starting": "Wird gestartet …",
         "started": "Auftrag ID gestartet; der Download-Link erscheint unten, sobald er fertig ist.",
-        "failed": "Die Anfrage ist fehlgeschlagen: ", "no_jobs": "Keine Aufträge.", "state": "Status",
-        "title": "Titel", "kind": "Art", "result": "Ergebnis", "of": "von", "download": "Herunterladen",
-        "cancel": "Abbrechen", "remove": "Entfernen", "not_probed": "(noch nicht geprüft)",
-        "runtime": "JavaScript-Laufzeit", "none": "keine", "api_definition": "API-Beschreibung",
-        "api_token": "API-Token", "token_others": "aus den Optionen, für andere Clients als Home Assistant",
-        "token_all": "aus den Optionen, für jeden Client", "token_ha_only": "keines: nur Home Assistant",
-        "token_nobody": "keines: niemand kommt herein", "trust": "Home Assistant vertrauen", "yes": "ja",
-        "no": "nein", "max_jobs": "Gleichzeitige Aufträge", "keep_minutes": "Fertige Aufträge behalten",
-        "max_size": "Größte Datei", "any_site": "Beliebige Seiten erlauben",
-        "states": {"queued": "wartet", "probing": "prüft", "downloading": "lädt", "converting": "wandelt um",
-                   "done": "fertig", "failed": "fehlgeschlagen", "cancelled": "abgebrochen"},
+        "failed": "Die Anfrage ist fehlgeschlagen: ",
+        "no_jobs": "Keine Aufträge.",
+        "state": "Status",
+        "title": "Titel",
+        "kind": "Art",
+        "result": "Ergebnis",
+        "of": "von",
+        "download": "Herunterladen",
+        "cancel": "Abbrechen",
+        "remove": "Entfernen",
+        "not_probed": "(noch nicht geprüft)",
+        "runtime": "JavaScript-Laufzeit",
+        "none": "keine",
+        "api_definition": "API-Beschreibung",
+        "api_token": "API-Token",
+        "token_others": "aus den Optionen, für andere Clients als Home Assistant",
+        "token_all": "aus den Optionen, für jeden Client",
+        "token_ha_only": "keines: nur Home Assistant",
+        "token_nobody": "keines: niemand kommt herein",
+        "trust": "Home Assistant vertrauen",
+        "yes": "ja",
+        "no": "nein",
+        "max_jobs": "Gleichzeitige Aufträge",
+        "keep_minutes": "Fertige Aufträge behalten",
+        "max_size": "Größte Datei",
+        "any_site": "Beliebige Seiten erlauben",
+        "states": {
+            "queued": "wartet",
+            "probing": "prüft",
+            "downloading": "lädt",
+            "converting": "wandelt um",
+            "done": "fertig",
+            "failed": "fehlgeschlagen",
+            "cancelled": "abgebrochen",
+        },
     },
 }
 
@@ -557,7 +672,11 @@ def _duration(seconds: int | None) -> str:
 
 
 def _kv(rows: list[tuple[str, str]]) -> str:
-    return '<table class="kv">' + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
+    return (
+        '<table class="kv">'
+        + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows)
+        + "</table>"
+    )
 
 
 def _job_row(job: dict, base: str, t: dict) -> str:
@@ -565,46 +684,68 @@ def _job_row(job: dict, base: str, t: dict) -> str:
     cls = STATE_CLASS.get(state, "busy")
     detail = ""
     if state == "downloading":
-        detail = (f"{_size(job['done_bytes'])} {t['of']} {_size(job['total_bytes'])}" if job["total_bytes"]
-                  else _size(job["done_bytes"]))
+        detail = (
+            f"{_size(job['done_bytes'])} {t['of']} {_size(job['total_bytes'])}"
+            if job["total_bytes"]
+            else _size(job["done_bytes"])
+        )
     elif state == "done":
-        detail = (f'<a class="download" href="{esc(base)}/jobs/{esc(job["id"])}/file" download>{t["download"]}</a> '
-                  f'<span class="muted">{_size(job["size"])}, {esc(job["content_type"] or "")}</span>')
+        detail = (
+            f'<a class="download" href="{esc(base)}/jobs/{esc(job["id"])}/file" download>{t["download"]}</a> '
+            f'<span class="muted">{_size(job["size"])}, {esc(job["content_type"] or "")}</span>'
+        )
     elif state == "failed" and job["error"]:
         detail = f'<span class="error">{esc(job["error"]["code"])}</span>: {esc(job["error"]["message"])}'
     running = state in ("queued", "probing", "downloading", "converting")
     action = t["cancel"] if running else t["remove"]
-    button = (f'<button class="button{"" if running else " danger"}" type="button" '
-              f'data-delete="{esc(job["id"])}">{action}</button>'
-              if state != "cancelled" else "")
+    button = (
+        f'<button class="button{"" if running else " danger"}" type="button" '
+        f'data-delete="{esc(job["id"])}">{action}</button>'
+        if state != "cancelled"
+        else ""
+    )
     title = esc(job["title"] or "") or (
-        '<span class="muted">–</span>' if state in ("failed", "cancelled") else f'<span class="muted">{t["not_probed"]}</span>')
-    return (f'<tr><td class="nowrap"><span class="{cls}">{esc(t["states"].get(state, state))}</span><span class="sub">{esc(job["id"])}</span></td>'
-            f'<td class="title">{title}<span class="sub">{esc(job["url"])}</span></td>'
-            f'<td class="nowrap opt">{esc(job["kind"])} / {esc(job["format"])}<span class="sub">{_duration(job["duration"])}</span></td>'
-            f'<td class="result">{detail}<span class="sub">{esc(job["created"] or "")}</span></td>'
-            f'<td class="nowrap">{button}</td></tr>')
+        '<span class="muted">–</span>'
+        if state in ("failed", "cancelled")
+        else f'<span class="muted">{t["not_probed"]}</span>'
+    )
+    return (
+        f'<tr><td class="nowrap"><span class="{cls}">{esc(t["states"].get(state, state))}</span><span class="sub">{esc(job["id"])}</span></td>'
+        f'<td class="title">{title}<span class="sub">{esc(job["url"])}</span></td>'
+        f'<td class="nowrap opt">{esc(job["kind"])} / {esc(job["format"])}<span class="sub">{_duration(job["duration"])}</span></td>'
+        f'<td class="result">{detail}<span class="sub">{esc(job["created"] or "")}</span></td>'
+        f'<td class="nowrap">{button}</td></tr>'
+    )
 
 
 def _form(t: dict) -> str:
     options = "".join(
-        f'<optgroup label="{label}">' + "".join(
+        f'<optgroup label="{label}">'
+        + "".join(
             f'<option value="{kind}/{fmt}"{" selected" if kind == "audio" and fmt == DEFAULT_FORMAT[kind] else ""}>'
-            f'{fmt}{t["keep"] if fmt == "best" else ""}</option>' for fmt in formats) + "</optgroup>"
-        for label, kind, formats in TARGETS)
-    return (f'<form id="fetch"><label class="field url"><span>{t["link"]}</span>'
-            '<input type="url" name="url" placeholder="https://…" required autocomplete="off"></label>'
-            f'<label class="field"><span>{t["format"]}</span><select name="target">{options}</select></label>'
-            f'<button class="button filled" type="submit">{t["fetch"]}</button></form>'
-            f'<p id="message" class="muted">{t["hint"]}</p>')
+            f"{fmt}{t['keep'] if fmt == 'best' else ''}</option>"
+            for fmt in formats
+        )
+        + "</optgroup>"
+        for label, kind, formats in TARGETS
+    )
+    return (
+        f'<form id="fetch"><label class="field url"><span>{t["link"]}</span>'
+        '<input type="url" name="url" placeholder="https://…" required autocomplete="off"></label>'
+        f'<label class="field"><span>{t["format"]}</span><select name="target">{options}</select></label>'
+        f'<button class="button filled" type="submit">{t["fetch"]}</button></form>'
+        f'<p id="message" class="muted">{t["hint"]}</p>'
+    )
 
 
 def csp(nonce: str) -> str:
     """The page runs its own script and style only, talks to its own
     endpoints only, and opens inside Home Assistant only."""
-    return (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-            "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
-            "frame-ancestors 'self'")
+    return (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+        "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'self'"
+    )
 
 
 def _icon(path: str) -> str:
@@ -615,8 +756,10 @@ def menu_button(lang: str = "en") -> str:
     """First in the header: the menu button, which opens Home Assistant's
     sidebar (share/ha-app/ha-frame.js); ha.css shows it only when narrow."""
     label = TEXT[lang]["menu"]
-    return (f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{label}" aria-label="{label}">'
-            f'{_icon(MENU_ICON)}</a>')
+    return (
+        f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{label}" aria-label="{label}">'
+        f"{_icon(MENU_ICON)}</a>"
+    )
 
 
 def header_actions(slug: str | None, now: float, lang: str = "en") -> str:
@@ -625,58 +768,86 @@ def header_actions(slug: str | None, now: float, lang: str = "en") -> str:
     of the app outside the ingress frame (left out without a slug)."""
     t = TEXT[lang]
     actions = f'<span class="stamp opt">{t["as_of"]} {time.strftime("%H:%M:%S", time.localtime(now))}</span>'
-    actions += (f'<a class="icon-button" id="refresh" href="" role="button" title="{t["refresh"]}">'
-                f'{_icon(REFRESH_ICON)}</a>')
+    actions += (
+        f'<a class="icon-button" id="refresh" href="" role="button" title="{t["refresh"]}">'
+        f"{_icon(REFRESH_ICON)}</a>"
+    )
     if slug:
-        actions += (f'<a class="icon-button" href="/config/app/{esc(slug)}/config" target="_top" '
-                    f'title="{t["settings"]}">{_icon(SETTINGS_ICON)}</a>')
+        actions += (
+            f'<a class="icon-button" href="/config/app/{esc(slug)}/config" target="_top" '
+            f'title="{t["settings"]}">{_icon(SETTINGS_ICON)}</a>'
+        )
     return actions
 
 
-def render(ctx: Context, jobs: list[dict], base: str = "", nonce: str = "", now: float | None = None,
-           lang: str = "en") -> str:
+def render(
+    ctx: Context,
+    jobs: list[dict],
+    base: str = "",
+    nonce: str = "",
+    now: float | None = None,
+    lang: str = "en",
+) -> str:
     t = TEXT[lang]
     versions = ctx.versions
     runtime = versions.get("js_runtime")
     ffmpeg = versions.get("ffmpeg")
-    service = _kv([
-        ("yt-dlp", esc(versions.get("yt_dlp") or "–")),
-        (t["runtime"], esc(runtime) if runtime else f'<span class="error">{t["none"]}</span>'),
-        ("ffmpeg", esc(ffmpeg) if ffmpeg else f'<span class="error">{t["none"]}</span>'),
-        (t["api_definition"], f'<a class="download" href="{esc(base)}{OPENAPI_PATH}" download="media-fetcher-openapi.yaml">'
-                           'openapi.yaml</a>'),
-    ])
+    service = _kv(
+        [
+            ("yt-dlp", esc(versions.get("yt_dlp") or "–")),
+            (t["runtime"], esc(runtime) if runtime else f'<span class="error">{t["none"]}</span>'),
+            ("ffmpeg", esc(ffmpeg) if ffmpeg else f'<span class="error">{t["none"]}</span>'),
+            (
+                t["api_definition"],
+                f'<a class="download" href="{esc(base)}{OPENAPI_PATH}" download="media-fetcher-openapi.yaml">'
+                "openapi.yaml</a>",
+            ),
+        ]
+    )
     s = ctx.settings
-    settings = _kv([
-        (t["api_token"], (t["token_others"] if s.get("trust_home_assistant", True) else t["token_all"])
-         if s.get("token_set") else t["token_ha_only"] if s.get("trust_home_assistant", True) else t["token_nobody"]),
-        (t["trust"], t["yes"] if s.get("trust_home_assistant", True) else t["no"]),
-        (t["max_jobs"], esc(str(s.get("max_jobs", "–")))),
-        (t["keep_minutes"], f"{esc(str(s.get('keep_minutes', '–')))} min"),
-        (t["max_size"], f"{esc(str(s.get('max_size_mb', '–')))} MB"),
-        (t["any_site"], t["yes"] if s.get("allow_any_site") else t["no"]),
-    ])
+    settings = _kv(
+        [
+            (
+                t["api_token"],
+                (t["token_others"] if s.get("trust_home_assistant", True) else t["token_all"])
+                if s.get("token_set")
+                else t["token_ha_only"]
+                if s.get("trust_home_assistant", True)
+                else t["token_nobody"],
+            ),
+            (t["trust"], t["yes"] if s.get("trust_home_assistant", True) else t["no"]),
+            (t["max_jobs"], esc(str(s.get("max_jobs", "–")))),
+            (t["keep_minutes"], f"{esc(str(s.get('keep_minutes', '–')))} min"),
+            (t["max_size"], f"{esc(str(s.get('max_size_mb', '–')))} MB"),
+            (t["any_site"], t["yes"] if s.get("allow_any_site") else t["no"]),
+        ]
+    )
     rows = "".join(_job_row(job, base, t) for job in jobs)
-    table = (f'<div class="scroll"><table class="list"><tr><th>{t["state"]}</th><th>{t["title"]}</th>'
-             f'<th class="opt">{t["kind"]}</th><th>{t["result"]}</th><th></th></tr>{rows}</table></div>'
-             if jobs else f'<div class="content"><p class="muted">{t["no_jobs"]}</p></div>')
+    table = (
+        f'<div class="scroll"><table class="list"><tr><th>{t["state"]}</th><th>{t["title"]}</th>'
+        f'<th class="opt">{t["kind"]}</th><th>{t["result"]}</th><th></th></tr>{rows}</table></div>'
+        if jobs
+        else f'<div class="content"><p class="muted">{t["no_jobs"]}</p></div>'
+    )
     actions = header_actions(ctx.slug, time.time() if now is None else now, lang)
     say = json.dumps({k: t[k] for k in ("starting", "started", "failed")}, ensure_ascii=False)
-    return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Media Fetcher</title>'
-            f'<style nonce="{esc(nonce)}">{ha_css()}</style><style nonce="{esc(nonce)}">{STYLE}</style>'
-            f'<script nonce="{esc(nonce)}">{page_script()}</script></head>'
-            f'<body data-base="{esc(base)}" data-text="{esc(say)}">'
-            # As Home Assistant's own pages: the menu button (narrow only); a single
-            # view, so the app's icon and name, no tabs; then the actions
-            f'<header>{menu_button(lang)}{APP_ICON_TAG}<h1 class="name">Media Fetcher</h1>'
-            f'<div class="actions">{actions}</div></header>'
-            f'<section class="fetch"><div class="card"><h2>{t["fetch"]}</h2>'
-            f'<div class="content">{_form(t)}</div></div></section><main>'
-            f'<div class="card"><h2>{t["jobs"]}</h2>{table}</div>'
-            f'<div class="cards"><div class="card"><h2>{t["service"]}</h2><div class="content">{service}</div></div>'
-            f'<div class="card"><h2>{t["options"]}</h2><div class="content">{settings}</div></div></div>'
-            f'</main><footer class="version">Media Fetcher {esc(ctx.version)}</footer></body></html>')
+    return (
+        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Media Fetcher</title>'
+        f'<style nonce="{esc(nonce)}">{ha_css()}</style><style nonce="{esc(nonce)}">{STYLE}</style>'
+        f'<script nonce="{esc(nonce)}">{page_script()}</script></head>'
+        f'<body data-base="{esc(base)}" data-text="{esc(say)}">'
+        # As Home Assistant's own pages: the menu button (narrow only); a single
+        # view, so the app's icon and name, no tabs; then the actions
+        f'<header>{menu_button(lang)}{APP_ICON_TAG}<h1 class="name">Media Fetcher</h1>'
+        f'<div class="actions">{actions}</div></header>'
+        f'<section class="fetch"><div class="card"><h2>{t["fetch"]}</h2>'
+        f'<div class="content">{_form(t)}</div></div></section><main>'
+        f'<div class="card"><h2>{t["jobs"]}</h2>{table}</div>'
+        f'<div class="cards"><div class="card"><h2>{t["service"]}</h2><div class="content">{service}</div></div>'
+        f'<div class="card"><h2>{t["options"]}</h2><div class="content">{settings}</div></div></div>'
+        f'</main><footer class="version">Media Fetcher {esc(ctx.version)}</footer></body></html>'
+    )
 
 
 def ingress_base(request: web.Request) -> str:
@@ -692,9 +863,11 @@ async def status_page(request: web.Request) -> web.Response:
         return web.Response(status=403, text="only through Home Assistant")
     nonce = secrets.token_urlsafe(16)
     lang = lang_of(request.headers.get("Cookie"), request.headers.get("Accept-Language"))
-    return web.Response(text=render(ctx, ctx.manager.snapshots(), ingress_base(request), nonce, lang=lang),
-                        content_type="text/html",
-                        headers={"Cache-Control": "no-store", "Content-Security-Policy": csp(nonce)})
+    return web.Response(
+        text=render(ctx, ctx.manager.snapshots(), ingress_base(request), nonce, lang=lang),
+        content_type="text/html",
+        headers={"Cache-Control": "no-store", "Content-Security-Policy": csp(nonce)},
+    )
 
 
 async def icon_file(request: web.Request) -> web.Response:
@@ -702,17 +875,27 @@ async def icon_file(request: web.Request) -> web.Response:
         return web.Response(status=403, text="only through Home Assistant")
     if APP_ICON is None:
         return web.Response(status=404, text="not found")
-    return web.Response(body=APP_ICON, content_type="image/png", headers={"Cache-Control": "max-age=86400"})
+    return web.Response(
+        body=APP_ICON, content_type="image/png", headers={"Cache-Control": "max-age=86400"}
+    )
 
 
 # --- the application -------------------------------------------------------------------------
-def create_app(manager: JobManager, token: str, versions: dict, version: str,
-               page_peers: frozenset[str] = frozenset({INGRESS_PEER}),
-               core_peers: frozenset[str] = frozenset({CORE_PEER}), slug: str | None = None,
-               settings: dict | None = None) -> web.Application:
+def create_app(
+    manager: JobManager,
+    token: str,
+    versions: dict,
+    version: str,
+    page_peers: frozenset[str] = frozenset({INGRESS_PEER}),
+    core_peers: frozenset[str] = frozenset({CORE_PEER}),
+    slug: str | None = None,
+    settings: dict | None = None,
+) -> web.Application:
     app = web.Application(middlewares=[errors, auth], client_max_size=BODY_LENGTH)
     app.on_response_prepare.append(security_headers)
-    app["ctx"] = Context(manager, token, versions, version, page_peers, core_peers, slug, settings or {})
+    app["ctx"] = Context(
+        manager, token, versions, version, page_peers, core_peers, slug, settings or {}
+    )
     app.router.add_get(HEALTH, health)
     app.router.add_get(OPENAPI_PATH, openapi)
     app.router.add_post(f"{API}/info", info)

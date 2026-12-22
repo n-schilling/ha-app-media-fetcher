@@ -9,21 +9,21 @@ clean_message() into the first line without that prefix.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ipaddress
 import logging
+from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
 import threading
-from contextlib import contextmanager
-from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import yt_dlp
-import yt_dlp.postprocessor
 from yt_dlp.downloader.external import FFmpegFD
+import yt_dlp.postprocessor
 from yt_dlp.postprocessor import FFmpegPostProcessor
 from yt_dlp.utils import DownloadCancelled, DownloadError
 
@@ -37,8 +37,18 @@ CONVERTERS = frozenset({"ExtractAudio", "VideoRemuxer", "VideoConvertor", "Merge
 # Stream protocols yt-dlp downloads itself, in the job's thread, where the
 # address guard applies; the others need ffmpeg, rtmpdump or mplayer, which
 # resolve names on their own
-PROTOCOLS = frozenset({"http", "https", "m3u8", "m3u8_native", "http_dash_segments",
-                       "http_dash_segments_generator", "ism", "f4m"})
+PROTOCOLS = frozenset(
+    {
+        "http",
+        "https",
+        "m3u8",
+        "m3u8_native",
+        "http_dash_segments",
+        "http_dash_segments_generator",
+        "ism",
+        "f4m",
+    }
+)
 MESSAGE_LENGTH = 200
 MB = 1000 * 1000
 # Free space the jobs leave on the data partition, which the app shares with
@@ -56,7 +66,9 @@ LIVE = re.compile(r"\blive\b|premiere|will begin", re.I)
 NOT_AVAILABLE = re.compile(
     r"unavailable|not available|available in your country|private video|removed|members[- ]only|sign in|log ?in|"
     r"age[- ]restrict|not found|does not exist|\b40[34]\b|forbidden|blocked|restricted|premium|"
-    r"terminated|no video formats|requested format is not available|geo", re.I)
+    r"terminated|no video formats|requested format is not available|geo",
+    re.I,
+)
 # "ERROR: " and then "[extractor] id: " in front of yt-dlp's messages
 PREFIX = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*(?:\S+:\s+(?!\d))?)?")
 
@@ -65,8 +77,11 @@ PREFIX = re.compile(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*(?:\S+:\s+(?!\d))?)?")
 # takes input arguments per postprocessor ("<key>+ffmpeg_i"), so every one of
 # its ffmpeg postprocessors gets them
 FFMPEG_KEYS = sorted(
-    cls.pp_key().lower() for cls in vars(yt_dlp.postprocessor).values()
-    if isinstance(cls, type) and issubclass(cls, FFmpegPostProcessor) and cls is not FFmpegPostProcessor
+    cls.pp_key().lower()
+    for cls in vars(yt_dlp.postprocessor).values()
+    if isinstance(cls, type)
+    and issubclass(cls, FFmpegPostProcessor)
+    and cls is not FFmpegPostProcessor
 )
 FFMPEG_INPUT_ARGS = {f"{key}+ffmpeg_i": ["-protocol_whitelist", "file"] for key in FFMPEG_KEYS}
 
@@ -78,7 +93,10 @@ def ffmpeg_args(max_size: int | None) -> dict:
     check after the download."""
     if max_size is None:
         return FFMPEG_INPUT_ARGS
-    return {**FFMPEG_INPUT_ARGS, **{f"{key}+ffmpeg_o": ["-fs", str(max_size)] for key in FFMPEG_KEYS}}
+    return {
+        **FFMPEG_INPUT_ARGS,
+        **{f"{key}+ffmpeg_o": ["-fs", str(max_size)] for key in FFMPEG_KEYS},
+    }
 
 
 class FetchError(Exception):
@@ -263,12 +281,16 @@ def job_options(allow_any_site: bool, kind: str, fmt: str, directory: Path, job_
     opts = base_options(allow_any_site)
     opts["outtmpl"] = {"default": str(directory / f"{job_id}.%(ext)s")}
     if kind == "audio":
-        opts["format"] = "bestaudio/best" if fmt == "best" else f"bestaudio[ext={fmt}]/bestaudio/best"
+        opts["format"] = (
+            "bestaudio/best" if fmt == "best" else f"bestaudio[ext={fmt}]/bestaudio/best"
+        )
         # Copies the stream when it already has the codec (AAC into m4a),
         # converts otherwise
         opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": fmt}]
     elif fmt == "mp4":
-        opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+        opts["format"] = (
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo+bestaudio/best"
+        )
         opts["merge_output_format"] = "mp4"
         opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}]
     elif fmt == "mkv":
@@ -293,7 +315,7 @@ def summary(info: dict) -> dict:
     return {
         "id": info.get("id"),
         "title": info.get("title"),
-        "duration": int(round(duration)) if isinstance(duration, (int, float)) else None,
+        "duration": round(duration) if isinstance(duration, (int, float)) else None,
         "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id"),
         "extractor": info.get("extractor"),
         "webpage_url": info.get("webpage_url") or info.get("original_url"),
@@ -306,10 +328,17 @@ class Fetcher:
     """Runs yt-dlp. Blocking: call it from a thread. ydl_class stands in for
     yt_dlp.YoutubeDL in the tests."""
 
-    def __init__(self, allow_any_site: bool, ydl_class=yt_dlp.YoutubeDL, resolve=socket.getaddrinfo, *,
-                 max_size: int | None = None, free_space=None) -> None:
+    def __init__(
+        self,
+        allow_any_site: bool,
+        ydl_class=yt_dlp.YoutubeDL,
+        resolve=socket.getaddrinfo,
+        *,
+        max_size: int | None = None,
+        free_space=None,
+    ) -> None:
         self.allow_any_site = allow_any_site
-        self.max_size = max_size          # bytes a job's file may have; None: no limit
+        self.max_size = max_size  # bytes a job's file may have; None: no limit
         self._ydl_class = ydl_class
         self._resolve = resolve
         self._free_space = free_space or _free_space
@@ -339,15 +368,27 @@ class Fetcher:
         except DownloadError as err:
             raise FetchError(classify(str(err)), clean_message(str(err))) from err
         except Exception as err:  # yt-dlp raises more than DownloadError on odd pages
-            raise FetchError("extract_failed", clean_message(str(err) or type(err).__name__)) from err
+            raise FetchError(
+                "extract_failed", clean_message(str(err) or type(err).__name__)
+            ) from err
         if not info:
             raise FetchError("extract_failed", "yt-dlp found nothing at this address")
         if info.get("_type") in ("playlist", "multi_video"):
-            raise FetchError("unsupported_url", "playlists are not supported, give the link of one video")
+            raise FetchError(
+                "unsupported_url", "playlists are not supported, give the link of one video"
+            )
         return info
 
-    def download(self, url: str, kind: str, fmt: str, max_duration: int | None, directory: Path,
-                 job_id: str, report: Report) -> Path:
+    def download(
+        self,
+        url: str,
+        kind: str,
+        fmt: str,
+        max_duration: int | None,
+        directory: Path,
+        job_id: str,
+        report: Report,
+    ) -> Path:
         """Probes, then downloads and converts into directory; returns the
         file. Raises FetchError, or DownloadCancelled when the job was
         cancelled: the hooks check at every step of yt-dlp."""
@@ -357,7 +398,7 @@ class Fetcher:
         # Why the job stops, when a hook stops it: yt-dlp passes only
         # DownloadCancelled through unchanged
         stopped: list[FetchError] = []
-        finished_bytes = 0                # of the streams already downloaded
+        finished_bytes = 0  # of the streams already downloaded
         next_space_check = 0
 
         def stop(code: str, message: str) -> None:
@@ -370,9 +411,8 @@ class Fetcher:
 
         def check_size(done: int, total: int | None) -> None:
             nonlocal next_space_check
-            if self.max_size is not None:
-                if max(done, total or 0) + finished_bytes > self.max_size:
-                    stop("too_large", f"larger than the limit of {self.max_size // MB} MB")
+            if self.max_size is not None and max(done, total or 0) + finished_bytes > self.max_size:
+                stop("too_large", f"larger than the limit of {self.max_size // MB} MB")
             if done + finished_bytes >= next_space_check:
                 next_space_check = done + finished_bytes + SPACE_CHECK_EVERY
                 if not self.space_left(directory):
@@ -401,7 +441,7 @@ class Fetcher:
             if status.get("status") != "started":
                 return
             info = status.get("info_dict") or {}
-            for path in (info.get("__files_to_merge") or [info.get("filepath")]):
+            for path in info.get("__files_to_merge") or [info.get("filepath")]:
                 if path and not is_media(Path(path)):
                     stop("convert_failed", "the download is no media file")
             if status.get("postprocessor") in CONVERTERS and phase != "converting":
@@ -420,15 +460,23 @@ class Fetcher:
                 raise FetchError("live", "live streams cannot be fetched")
             duration = info.get("duration")
             if max_duration and not isinstance(duration, (int, float)):
-                raise FetchError("too_long", f"the site does not tell the length, the limit is {max_duration} s")
+                raise FetchError(
+                    "too_long", f"the site does not tell the length, the limit is {max_duration} s"
+                )
             if max_duration and duration > max_duration:
-                raise FetchError("too_long", f"{int(duration)} s long, the limit is {max_duration} s")
+                raise FetchError(
+                    "too_long", f"{int(duration)} s long, the limit is {max_duration} s"
+                )
             size = expected_size(info)
             if self.max_size is not None and size and size > self.max_size:
-                raise FetchError("too_large", f"about {size // MB} MB, the limit is {self.max_size // MB} MB")
+                raise FetchError(
+                    "too_large", f"about {size // MB} MB, the limit is {self.max_size // MB} MB"
+                )
             odd = [proto for proto in stream_protocols(info) if proto not in PROTOCOLS]
             if odd:
-                raise FetchError("unsupported_url", f"stream protocol {odd[0] or 'unknown'} is not supported")
+                raise FetchError(
+                    "unsupported_url", f"stream protocol {odd[0] or 'unknown'} is not supported"
+                )
             report.probed(info)
             check_cancelled()
             phase = "downloading"
@@ -436,7 +484,9 @@ class Fetcher:
             try:
                 # The probe already extracted everything; yt-dlp takes the
                 # result back the way it loads its own info files
-                ydl.process_ie_result(ydl.sanitize_info(info, remove_private_keys=True), download=True)
+                ydl.process_ie_result(
+                    ydl.sanitize_info(info, remove_private_keys=True), download=True
+                )
             except DownloadCancelled:
                 if stopped:
                     raise stopped[0] from None
@@ -444,7 +494,9 @@ class Fetcher:
             except DownloadError as err:
                 raise FetchError(_phase_code(phase), clean_message(str(err))) from err
             except Exception as err:
-                raise FetchError(_phase_code(phase), clean_message(str(err) or type(err).__name__)) from err
+                raise FetchError(
+                    _phase_code(phase), clean_message(str(err) or type(err).__name__)
+                ) from err
         path = Path(final[-1]) if final else _only_file(directory)
         if path is None or not path.is_file():
             raise FetchError(_phase_code(phase), "yt-dlp left no file")
@@ -484,7 +536,7 @@ def is_media(path: Path) -> bool:
         with path.open("rb") as file:
             head = file.read(SNIFF_LENGTH)
     except OSError:
-        return True               # gone or unreadable: ffmpeg reports that itself
+        return True  # gone or unreadable: ffmpeg reports that itself
     if not head:
         return True
     text = sum(1 for b in head if 32 <= b < 127 or b in (9, 10, 13))
@@ -492,12 +544,16 @@ def is_media(path: Path) -> bool:
 
 
 def _phase_code(phase: str) -> str:
-    return {"converting": "convert_failed", "downloading": "download_failed"}.get(phase, "extract_failed")
+    return {"converting": "convert_failed", "downloading": "download_failed"}.get(
+        phase, "extract_failed"
+    )
 
 
 def _only_file(directory: Path) -> Path | None:
     """The result when yt-dlp did not report it: the one file left behind."""
-    files = [p for p in directory.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))]
+    files = [
+        p for p in directory.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))
+    ]
     return files[0] if len(files) == 1 else None
 
 
@@ -527,7 +583,9 @@ def _deno_version() -> str | None:
     if not path:
         return None
     try:
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20, check=False)
+        out = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=20, check=False
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.match(r"deno (\S+)", out.stdout)

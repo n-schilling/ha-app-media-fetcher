@@ -82,42 +82,66 @@ FRAME = """(() => {
   document.addEventListener("DOMContentLoaded", layout);
 })();"""
 LANG = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?")
-PASS_BACK = ("Content-Type", "Content-Security-Policy", "Cache-Control", "Content-Disposition",
-             "X-Content-Type-Options", "Referrer-Policy")
+PASS_BACK = (
+    "Content-Type",
+    "Content-Security-Policy",
+    "Cache-Control",
+    "Content-Disposition",
+    "X-Content-Type-Options",
+    "Referrer-Policy",
+)
 
 
 async def frame(request: web.Request) -> web.Response:
     lang = request.query.get("lang", "")
     hass = HASS.replace("LANG", lang) if LANG.fullmatch(lang) else ""
-    return web.Response(content_type="text/html", text=(
-        '<!doctype html><html><head><meta charset="utf-8"><title>Home Assistant</title>'
-        "<style>html,body{margin:0;height:100%}body{display:flex;flex-direction:column}"
-        "#ha-bar{flex:none;height:40px;background:#888}#ha-app{flex:1;min-height:0;box-sizing:border-box}"
-        "iframe{border:0;width:100%;height:100%;display:block}</style>"
-        f"<script>{FRAME}</script></head><body>{hass}"
-        '<div id="ha-bar" hidden></div><div id="ha-app">'
-        f'<iframe id="ingress" title="Media Fetcher" src="{PREFIX}/"></iframe></div></body></html>'))
+    return web.Response(
+        content_type="text/html",
+        text=(
+            '<!doctype html><html><head><meta charset="utf-8"><title>Home Assistant</title>'
+            "<style>html,body{margin:0;height:100%}body{display:flex;flex-direction:column}"
+            "#ha-bar{flex:none;height:40px;background:#888}#ha-app{flex:1;min-height:0;box-sizing:border-box}"
+            "iframe{border:0;width:100%;height:100%;display:block}</style>"
+            f"<script>{FRAME}</script></head><body>{hass}"
+            '<div id="ha-bar" hidden></div><div id="ha-app">'
+            f'<iframe id="ingress" title="Media Fetcher" src="{PREFIX}/"></iframe></div></body></html>'
+        ),
+    )
 
 
 async def favicon(request: web.Request) -> web.Response:
     """Home Assistant has one; the browser asks for it."""
-    return web.Response(content_type="image/svg+xml",
-                        text='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>')
+    return web.Response(
+        content_type="image/svg+xml",
+        text='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>',
+    )
 
 
 async def settings(request: web.Request) -> web.Response:
     slug = html.escape(request.match_info["slug"])
-    return web.Response(content_type="text/html",
-                        text=f"<!doctype html><title>Settings</title><h1>Settings of {slug}</h1>")
+    return web.Response(
+        content_type="text/html",
+        text=f"<!doctype html><title>Settings</title><h1>Settings of {slug}</h1>",
+    )
 
 
 async def forward(request: web.Request) -> web.Response:
-    headers = {name: value for name, value in request.headers.items()
-               if name.lower() in ("accept", "accept-language", "content-type", "cookie", "x-requested-with", "range")}
+    headers = {
+        name: value
+        for name, value in request.headers.items()
+        if name.lower()
+        in ("accept", "accept-language", "content-type", "cookie", "x-requested-with", "range")
+    }
     headers["X-Forwarded-Prefix"] = PREFIX
-    url = APP + "/" + request.match_info["tail"] + (f"?{request.query_string}" if request.query_string else "")
-    async with request.app["session"].request(request.method, url, headers=headers, data=await request.read(),
-                                              allow_redirects=False) as resp:
+    url = (
+        APP
+        + "/"
+        + request.match_info["tail"]
+        + (f"?{request.query_string}" if request.query_string else "")
+    )
+    async with request.app["session"].request(
+        request.method, url, headers=headers, data=await request.read(), allow_redirects=False
+    ) as resp:
         body = await resp.read()
         back = {name: resp.headers[name] for name in PASS_BACK if name in resp.headers}
         return web.Response(status=resp.status, body=body, headers=back)
@@ -136,7 +160,13 @@ def main() -> None:
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/config/app/{slug}/config", settings)
     app.router.add_route("*", PREFIX + "/{tail:.*}", forward)
-    web.run_app(app, host="0.0.0.0", port=8080, access_log=None, print=lambda *_: print("ingress on 8080", flush=True))
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=8080,
+        access_log=None,
+        print=lambda *_: print("ingress on 8080", flush=True),
+    )
 
 
 if __name__ == "__main__":

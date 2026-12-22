@@ -17,29 +17,72 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from pathlib import Path
+import time
 
 from aiohttp import web
+
 from media_fetcher.api import PORT, create_app
 from media_fetcher.fetcher import MB, Fetcher, versions
 from media_fetcher.jobs import Job, JobManager, content_type
 
 ROOT = Path("/tmp/jobs")
-SETTINGS = {"trust_home_assistant": True, "max_jobs": 2, "keep_minutes": 60, "max_size_mb": 2000,
-            "allow_any_site": False, "token_set": False}
+SETTINGS = {
+    "trust_home_assistant": True,
+    "max_jobs": 2,
+    "keep_minutes": 60,
+    "max_size_mb": 2000,
+    "allow_any_site": False,
+    "token_set": False,
+}
 
 # Made up: no such videos or sites. (id, state, title, url, kind, format, minutes ago, more)
 JOBS = [
-    ("4be0c1d29a7f3e15", "done", "Evening birdsong in the garden", "https://video.example.org/watch/birdsong",
-     "audio", "m4a", 9, {"duration": 417, "size": 6_712_334}),
-    ("a91f0e6c2b4d7385", "done", "How a bicycle gear works", "https://video.example.org/watch/gears",
-     "video", "mp4", 6, {"duration": 262, "size": 48_120_904}),
-    ("3c7d52e08f1ab946", "failed", None, "https://video.example.org/watch/members-only",
-     "audio", "mp3", 4, {"error": {"code": "not_available",
-                                    "message": "Join this channel to get access to members-only content"}}),
-    ("e5a6f81b0d3c2947", "downloading", "A walk through the old harbour", "https://video.example.org/watch/harbour",
-     "audio", "opus", 2, {"duration": 1312, "done": 9_404_112, "total": 21_870_400}),
+    (
+        "4be0c1d29a7f3e15",
+        "done",
+        "Evening birdsong in the garden",
+        "https://video.example.org/watch/birdsong",
+        "audio",
+        "m4a",
+        9,
+        {"duration": 417, "size": 6_712_334},
+    ),
+    (
+        "a91f0e6c2b4d7385",
+        "done",
+        "How a bicycle gear works",
+        "https://video.example.org/watch/gears",
+        "video",
+        "mp4",
+        6,
+        {"duration": 262, "size": 48_120_904},
+    ),
+    (
+        "3c7d52e08f1ab946",
+        "failed",
+        None,
+        "https://video.example.org/watch/members-only",
+        "audio",
+        "mp3",
+        4,
+        {
+            "error": {
+                "code": "not_available",
+                "message": "Join this channel to get access to members-only content",
+            }
+        },
+    ),
+    (
+        "e5a6f81b0d3c2947",
+        "downloading",
+        "A walk through the old harbour",
+        "https://video.example.org/watch/harbour",
+        "audio",
+        "opus",
+        2,
+        {"duration": 1312, "done": 9_404_112, "total": 21_870_400},
+    ),
 ]
 
 
@@ -66,8 +109,14 @@ async def main() -> None:
     manager.start()
     made_up(manager)
     slug = os.environ.get("HOSTNAME", "").replace("-", "_") or None
-    app = create_app(manager, "", versions(), os.environ.get("APP_VERSION", "unknown"), slug=slug,
-                     settings=SETTINGS)
+    app = create_app(
+        manager,
+        "",
+        versions(),
+        os.environ.get("APP_VERSION", "unknown"),
+        slug=slug,
+        settings=SETTINGS,
+    )
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()

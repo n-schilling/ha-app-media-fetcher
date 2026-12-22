@@ -64,7 +64,9 @@ jobs:
             ".venv-$py/bin/pip" install -r requirements_test.txt
           done
       - name: Ruff
-        run: .venv-python3.14/bin/ruff check media_fetcher/rootfs/usr/lib/media_fetcher tests scripts
+        run: |
+          .venv-python3.14/bin/ruff check .
+          .venv-python3.14/bin/ruff format --check .
       - name: Test (Python 3.13, the image's)
         run: .venv-python3.13/bin/pytest -v --cov=media_fetcher --cov-report=term-missing --cov-fail-under=95
       - name: Test (Python 3.14)
