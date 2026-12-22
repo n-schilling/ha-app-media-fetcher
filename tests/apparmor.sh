@@ -3,22 +3,54 @@
 # promises: the app starts and answers as user fetcher, the service may use the network,
 # ffmpeg, ffprobe and Deno run in the child profile "offline" and reach no
 # address, but still convert files and run JavaScript.
+# From the start to a regular stop the kernel logs no denial for the profile;
+# for the child profile only the network denials the checks provoke, and at
+# least one of them. Then a copy of the profile without one rule the app
+# needs (writing /data) is loaded under its own name: the app must fail under
+# it and the kernel must log the denial, so the check would catch a missing
+# rule.
 #
-# Needs a kernel with AppArmor and the profile loaded first:
+# Needs a kernel with AppArmor, sudo for apparmor_parser and dmesg, and the
+# profile loaded first:
 #   sudo apparmor_parser -r -W media_fetcher/apparmor.txt
 # Usage: tests/apparmor.sh <image>
 set -euo pipefail
+cd "$(dirname "$0")/.."
 image=$1
+readonly PROFILE=media_fetcher NEGATIVE=media_fetcher_negative
+# The rule the copy of the profile leaves out, as it stands in apparmor.txt
+readonly NEEDED_RULE='  /data/** rwk,'
 data=$(mktemp -d)
+work=$(mktemp -d)
 echo '{"token": "", "max_jobs": 2, "keep_minutes": 60, "max_size_mb": 2000, "allow_any_site": false, "log_level": "debug"}' \
     > "${data}/options.json"
-cid=$(docker run -d --security-opt apparmor=media_fetcher -v "${data}:/data" "${image}")
+start=$(sudo dmesg | wc -l)
+cid=$(docker run -d --security-opt "apparmor=${PROFILE}" -v "${data}:/data" "${image}")
+negative=""
 cleanup() {
     echo "--- app log"
     docker logs "${cid}" 2>&1 | tail -n 30
-    docker rm -f "${cid}" > /dev/null
+    docker rm -f "${cid}" ${negative:+"${negative}"} > /dev/null 2>&1 || true
+    sudo apparmor_parser -R "${work}/negative.txt" > /dev/null 2>&1 || true
+    sudo rm -rf "${data}" "${work}"
 }
 trap cleanup EXIT
+
+# DENIED lines the kernel logged for exactly profile $1 after line $2
+denials() {
+    sudo dmesg | tail -n "+$(($2 + 1))" | grep 'apparmor="DENIED"' | grep -F "profile=\"$1\"" || true
+}
+# Whether the service answers its health endpoint within $2 seconds
+answers() { # answers <container> <seconds>
+    local end=$((SECONDS + $2))
+    while ((SECONDS < end)); do
+        docker exec "$1" python3 -c \
+            "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/api/v1/health', timeout=2)" \
+            2> /dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
 
 echo "--- the app starts under the profile and answers"
 for _ in $(seq 1 30); do
@@ -87,3 +119,49 @@ if out=$(deno eval --allow-net 'await fetch("http://127.0.0.1:8000/a.m4a")' 2>&1
 fi
 echo "ok: Deno reaches no address"
 INSIDE
+
+echo "--- no denial from the start to a regular stop"
+docker stop -t 20 "${cid}" > /dev/null
+found=$(denials "${PROFILE}" "${start}")
+if [[ -n "${found}" ]]; then
+    echo "${found}"
+    echo "FAILED: the kernel denied the profile ${PROFILE} the above"
+    exit 1
+fi
+echo "ok: no DENIED line for ${PROFILE}"
+# The child profile: the network denials of ffprobe, ffmpeg and Deno above are
+# what it is for (class net, an inet or inet6 socket); anything else fails
+offline=$(denials "${PROFILE}//offline" "${start}")
+wanted=$(grep 'class="net"' <<< "${offline}" | grep -E 'family="inet6?"' || true)
+unwanted=$(grep -vxF -f <(printf '%s\n' "${wanted}") <<< "${offline}" | grep . || true)
+if [[ -n "${unwanted}" ]]; then
+    echo "${unwanted}"
+    echo "FAILED: the kernel denied the child profile ${PROFILE}//offline more than the network"
+    exit 1
+fi
+[[ -n "${wanted}" ]] || { echo "FAILED: no network denial logged for ${PROFILE}//offline"; exit 1; }
+echo "${wanted}" | head -n 5
+echo "ok: ${PROFILE}//offline was denied the network only ($(wc -l <<< "${wanted}") lines)"
+
+echo "--- proof: a copy of the profile without writing /data"
+grep -vxF "${NEEDED_RULE}" media_fetcher/apparmor.txt \
+    | sed "s/^profile ${PROFILE} /profile ${NEGATIVE} /" > "${work}/negative.txt"
+if [[ $(($(wc -l < media_fetcher/apparmor.txt) - $(wc -l < "${work}/negative.txt"))) != 1 ]] ||
+    ! grep -q "^profile ${NEGATIVE} " "${work}/negative.txt"; then
+    echo "FAILED: the copy of the profile is not as expected"
+    exit 1
+fi
+start=$(sudo dmesg | wc -l)
+sudo apparmor_parser -r -W "${work}/negative.txt"
+sudo rm -rf "${data:?}/jobs"
+negative=$(docker run -d --security-opt "apparmor=${NEGATIVE}" -v "${data}:/data" "${image}")
+if answers "${negative}" 20; then
+    echo "FAILED: the app works without the rule"
+    exit 1
+fi
+echo "ok: the app does not answer without the rule"
+found=$(denials "${NEGATIVE}" "${start}")
+[[ -n "${found}" ]] || { echo "FAILED: no DENIED line without the rule: the check would miss a missing right"; exit 1; }
+echo "${found}" | head -n 5
+echo "ok: a missing right shows up as DENIED"
+echo "All AppArmor checks passed."
