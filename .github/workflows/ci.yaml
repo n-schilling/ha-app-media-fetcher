@@ -34,11 +34,11 @@ jobs:
         run: python3 .github/scripts/check-links.py
       - name: Shell scripts
         run: >-
-          shellcheck --shell=bash --severity=warning
+          .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning
+          .github/scripts/*.sh
           media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/run
           media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/finish
           scripts/check.sh
-          .github/scripts/changelog-section.sh
           tests/apparmor.sh
 
   unit:

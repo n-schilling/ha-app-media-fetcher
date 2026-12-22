@@ -13,7 +13,7 @@
 #
 # The tools come from .venv (Python 3.13) and .venv-314 (Python 3.14) when
 # they exist, see README, section Development; otherwise from PATH.
-# The shell linter comes from PATH or, without it, from its Docker image. The
+# ruff and shellcheck run in their pinned versions (.github/scripts/pinned.sh). The
 # image is built for this machine's architecture only, CI builds both. The AppArmor step needs a
 # Linux kernel with AppArmor and runs in CI only.
 set -uo pipefail
@@ -30,7 +30,6 @@ tool() { # tool <venv> <name>: the one in the virtual environment, else the one 
     fi
 }
 
-RUFF=$(tool .venv ruff) || exit 2
 PYTEST=$(tool .venv pytest) || exit 2
 PYTHON=$(tool .venv python3) || exit 2
 
@@ -68,19 +67,12 @@ fi
 run "Changelog has the version $version" bash -c \
     '.github/scripts/changelog-section.sh media_fetcher/CHANGELOG.md "$1" > /dev/null' _ "$version"
 run "Links of the README and the documents" python3 .github/scripts/check-links.py
-scripts=(media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/run
+scripts=(.github/scripts/*.sh media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/run
     media_fetcher/rootfs/etc/s6-overlay/s6-rc.d/fetcher/finish
-    scripts/check.sh .github/scripts/changelog-section.sh tests/apparmor.sh)
-if command -v shellcheck > /dev/null; then
-    run "Shell scripts" shellcheck --shell=bash --severity=warning "${scripts[@]}"
-elif $docker; then
-    run "Shell scripts" docker run --rm -v "$PWD":/mnt:ro -w /mnt koalaman/shellcheck:v0.12.0 \
-        --shell=bash --severity=warning "${scripts[@]}"
-else
-    skipped+=("Shell scripts (neither shellcheck nor Docker)")
-fi
-run "Ruff check" "$RUFF" check .
-run "Ruff format" "$RUFF" format --check .
+    scripts/check.sh tests/apparmor.sh)
+run "Shell scripts" .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning "${scripts[@]}"
+run "Ruff check" .github/scripts/pinned.sh ruff check .
+run "Ruff format" .github/scripts/pinned.sh ruff format --check .
 run "Tests (Python 3.13)" "$PYTEST" -q -p no:cacheprovider \
     --cov=media_fetcher --cov-report=term-missing:skip-covered --cov-fail-under=95
 if [[ -x .venv-314/bin/pytest ]]; then
