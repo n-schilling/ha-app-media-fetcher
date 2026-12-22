@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.4] - 2026-12-22
+
+### Fixed
+
+- A new job whose `kind` is a list or an object is refused with `400 invalid_request`, on the API and on the page, instead of failing with an internal server error
+
 ## [0.7.3] - 2026-12-21
 
 ### Changed

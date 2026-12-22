@@ -293,6 +293,30 @@ async def test_invalid_job_requests(client, body):
     assert resp.status == 400 and (await resp.json())["error"]["code"] == "invalid_request"
 
 
+@pytest.mark.parametrize("value", [["audio"], {"kind": "audio"}, [], {}])
+@pytest.mark.parametrize(
+    ("field", "code"),
+    [
+        ("kind", "invalid_request"),
+        ("format", "invalid_request"),
+        ("max_duration", "invalid_request"),
+        ("url", "invalid_url"),
+    ],
+)
+async def test_lists_and_objects_are_refused_as_json(client, field, code, value):
+    """A field of the wrong JSON type is a bad request on the API and on the
+    page alike, never a crash of the handler."""
+    body = {"url": URL, "kind": "audio", field: value}
+    page = {"Content-Type": "application/json", "X-Requested-With": "media-fetcher"}
+    for path, headers in (("/api/v1/jobs", bearer()), ("/jobs", page)):
+        resp = await client.post(path, json=body, headers=headers)
+        assert resp.status == 400, (path, await resp.text())
+        assert (await resp.json())["error"]["code"] == code
+    if field == "url":
+        resp = await client.post("/api/v1/info", json={"url": value}, headers=bearer())
+        assert resp.status == 400 and (await resp.json())["error"]["code"] == code
+
+
 async def test_not_ready_and_busy(aiohttp_client, tmp_path):
     gate = threading.Event()
     scenario = Scenario(gate=gate)

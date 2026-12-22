@@ -196,7 +196,8 @@ def valid_url(value: object) -> str:
 def job_request(data: dict[str, object]) -> tuple[str, str, str, int | None]:
     url = valid_url(data.get("url"))
     kind = data.get("kind")
-    if kind not in KINDS:
+    # A string first: a list or an object cannot be looked up in KINDS
+    if not isinstance(kind, str) or kind not in KINDS:
         raise ApiError(400, "invalid_request", "kind must be audio or video")
     fmt = data.get("format", DEFAULT_FORMAT[kind])
     if fmt not in KINDS[kind]:

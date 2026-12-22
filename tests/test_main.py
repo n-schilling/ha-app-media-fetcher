@@ -140,7 +140,7 @@ async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog):
     real_create_app = main.create_app
     monkeypatch.setattr(main, "create_app", create_app)
     with caplog.at_level(logging.INFO, "media_fetcher"):
-        task = asyncio.create_task(main.serve(cfg, manager, versions, "0.7.3"))
+        task = asyncio.create_task(main.serve(cfg, manager, versions, "0.7.4"))
         base = f"http://127.0.0.1:{port}/api/v1"
         async with aiohttp.ClientSession() as session:
             deadline = time.monotonic() + 5
@@ -152,7 +152,7 @@ async def test_the_service_answers_until_a_stop_signal(monkeypatch, caplog):
                 except aiohttp.ClientConnectionError:
                     assert time.monotonic() < deadline, "the service did not start"
                     await asyncio.sleep(0.02)
-            assert health == {"ok": True, "version": "0.7.3", **versions}
+            assert health == {"ok": True, "version": "0.7.4", **versions}
             # Home Assistant's address is not trusted either; the settings
             # link uses the app's slug, the page shows the options in use
             assert built["core_peers"] == frozenset() and built["slug"] == "a0d7b954_media_fetcher"
@@ -202,7 +202,7 @@ def test_the_start_wires_the_options_into_the_jobs_and_warns_of_missing_tools(
         main, "versions", lambda: {"yt_dlp": "2026.12.12", "js_runtime": None, "ffmpeg": None}
     )
     monkeypatch.setattr(main, "JOBS", tmp_path / "jobs")
-    monkeypatch.setenv("APP_VERSION", "0.7.3")
+    monkeypatch.setenv("APP_VERSION", "0.7.4")
     seen = {}
 
     async def serve(cfg_, manager, found, version):
@@ -213,11 +213,11 @@ def test_the_start_wires_the_options_into_the_jobs_and_warns_of_missing_tools(
     with caplog.at_level(logging.INFO, "media_fetcher"):
         main.main()
     manager = seen["manager"]
-    assert seen["cfg"] is cfg and seen["version"] == "0.7.3" and seen["finished"] is manager
+    assert seen["cfg"] is cfg and seen["version"] == "0.7.4" and seen["finished"] is manager
     assert manager.root == tmp_path / "jobs" and manager.root.is_dir()
     assert manager.max_jobs == 3 and manager.keep == 300
     assert manager.fetcher.allow_any_site is True and manager.fetcher.max_size == 12 * main.MB
-    assert "Media Fetcher 0.7.3" in caplog.text
+    assert "Media Fetcher 0.7.4" in caplog.text
     assert "JavaScript runtime none, ffmpeg none" in caplog.text
     assert "No JavaScript runtime" in caplog.text and "No ffmpeg" in caplog.text
     manager.shutdown()
