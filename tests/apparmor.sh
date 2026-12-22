@@ -122,7 +122,11 @@ INSIDE
 
 echo "--- no denial from the start to a regular stop"
 docker stop -t 20 "${cid}" > /dev/null
-found=$(denials "${PROFILE}" "${start}")
+# Left out, with the reason: the test's own shell reads the label of ffmpeg
+# and ffprobe (/proc/<pid>/attr/current) for the checks above, which the
+# kernel counts as reading the child profile's process; the service never does
+found=$(denials "${PROFILE}" "${start}" \
+    | grep -vE 'operation="ptrace".*comm="bash".*requested_mask="read".*peer="'"${PROFILE}"'//offline"' || true)
 if [[ -n "${found}" ]]; then
     echo "${found}"
     echo "FAILED: the kernel denied the profile ${PROFILE} the above"
@@ -131,7 +135,11 @@ fi
 echo "ok: no DENIED line for ${PROFILE}"
 # The child profile: the network denials of ffprobe, ffmpeg and Deno above are
 # what it is for (class net, an inet or inet6 socket); anything else fails
-offline=$(denials "${PROFILE}//offline" "${start}")
+# Left out, with the reason: Deno tries to create its cache under $HOME and
+# runs without one ("Deno runs JavaScript" above); in the app it runs as user
+# fetcher, who may not write to /root anyway
+offline=$(denials "${PROFILE}//offline" "${start}" \
+    | grep -vE 'operation="mkdir".*name="/root/\.cache/".*comm="(deno|tokio-rt-worker)".*requested_mask="c"' || true)
 wanted=$(grep 'class="net"' <<< "${offline}" | grep -E 'family="inet6?"' || true)
 unwanted=$(grep -vxF -f <(printf '%s\n' "${wanted}") <<< "${offline}" | grep . || true)
 if [[ -n "${unwanted}" ]]; then
