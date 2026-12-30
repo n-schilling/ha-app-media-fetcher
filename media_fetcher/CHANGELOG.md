@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-30
+
+### Changed
+
+- Deno 2.9.10 (was 2.9.9)
+
 ## [1.0.1] - 2026-12-22
 
 ### Changed

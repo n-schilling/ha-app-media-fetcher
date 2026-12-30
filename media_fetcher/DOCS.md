@@ -103,7 +103,7 @@ yt-dlp's message is shortened to its first line, at most 200 characters, without
 No token needed from anyone. The versions the service runs with; `js_runtime` or `ffmpeg` is `null` when missing.
 
 ```json
-{"ok": true, "version": "1.0.1", "yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.9", "ffmpeg": "7.1.5-0"}
+{"ok": true, "version": "1.0.2", "yt_dlp": "2026.12.12", "js_runtime": "deno 2.9.10", "ffmpeg": "7.1.5-0"}
 ```
 
 ### `POST /info`
